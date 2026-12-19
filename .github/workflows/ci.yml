@@ -294,6 +294,7 @@ jobs:
           cargo install --locked stellar-cli --features opt
       - name: Start local network
         run: |
+          set -euo pipefail
           stellar network start local
           stellar keys generate deployer --network local --fund
           stellar keys generate vasp --network local --fund
@@ -365,29 +366,115 @@ jobs:
           echo "BENEFICIARY_ADDRESS=$BENEFICIARY_ADDRESS" >> "$GITHUB_ENV"
           echo "PUBLIC_KEY=$PUBLIC_KEY" >> "$GITHUB_ENV"
           echo "PUBLIC_KEY2=$PUBLIC_KEY2" >> "$GITHUB_ENV"
-      - name: Smoke test status
+      - name: Smoke test initialize
+        env:
+          SIGNER: deployer
         run: |
           set -euo pipefail
-          ./interact.sh status
-      - name: Smoke test register-vasp
+          OUTPUT=$(./interact.sh local initialize "$ADMIN_ADDRESS")
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'Contract initialized'; then
+            echo "::error::initialize did not report success"
+            exit 1
+          fi
+      - name: Smoke test status shows the admin
+        env:
+          SIGNER: deployer
         run: |
           set -euo pipefail
-          ./interact.sh register-vasp \
-            --caller "$CALLER_ADDRESS" \
-            --vasp "$VASP_ADDRESS" \
-            --name "Smoke VASP" \
-            --jurisdiction "US" \
-            --public-key "$PUBLIC_KEY" \
-            --expiry-days 365
+          OUTPUT=$(./interact.sh local status)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -Fq "$ADMIN_ADDRESS"; then
+            echo "::error::status output does not list the admin/deployer address"
+            exit 1
+          fi
+      - name: Smoke test register-vasp (first VASP)
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local register-vasp \
+            "$ADMIN_ADDRESS" \
+            "$VASP_ADDRESS" \
+            "Smoke VASP" \
+            "US" \
+            "$PUBLIC_KEY" \
+            365)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'VASP registered'; then
+            echo "::error::register-vasp did not report success for the first VASP"
+            exit 1
+          fi
+      - name: Smoke test register-vasp (second VASP)
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local register-vasp \
+            "$ADMIN_ADDRESS" \
+            "$VASP2_ADDRESS" \
+            "Smoke VASP 2" \
+            "US" \
+            "$PUBLIC_KEY2" \
+            365)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'VASP registered'; then
+            echo "::error::register-vasp did not report success for the second VASP"
+            exit 1
+          fi
+      - name: Smoke test status lists the registered VASP
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local status)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -Fq "$VASP_ADDRESS"; then
+            echo "::error::status output does not list the registered VASP address"
+            exit 1
+          fi
+      - name: Smoke test set-threshold
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local set-threshold "$CONTRACT_ID" "US" 100000)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'Threshold set'; then
+            echo "::error::set-threshold did not report success"
+            exit 1
+          fi
+      - name: Smoke test get-threshold
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local get-threshold "$CONTRACT_ID" "US")
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q '100000'; then
+            echo "::error::get-threshold did not return the expected threshold 100000"
+            exit 1
+          fi
       - name: Smoke test submit-payment
+        env:
+          SIGNER: vasp
         run: |
           set -euo pipefail
-          ./interact.sh submit-payment \
-            --from-vasp "$CALLER_ADDRESS" \
-            --to-vasp "$VASP_ADDRESS" \
-            --beneficiary "$BENEFICIARY_ADDRESS" \
-            --asset "USDC" \
-            --amount 100
+          OUTPUT=$(./interact.sh local submit-payment \
+            "$VASP_ADDRESS" \
+            "$VASP2_ADDRESS" \
+            "$BENEFICIARY_ADDRESS" \
+            "$CONTRACT_ID" \
+            1000)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'Payment submitted'; then
+            echo "::error::submit-payment did not report success"
+            exit 1
+          fi
+          if ! printf '%s' "$OUTPUT" | grep -E 'Payment id.*[0-9a-f]{64}'; then
+            echo "::error::submit-payment output does not contain a 64-hex payment id"
+            exit 1
+          fi
       - name: Stop local network
         if: always()
         run: |
