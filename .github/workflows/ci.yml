@@ -237,6 +237,11 @@ jobs:
 
   smoke-test:
     runs-on: ubuntu-latest
+    env:
+      # Dry-run placeholders only: valid strkey shapes so interact.sh's
+      # fail-closed validation accepts them; nothing is sent to a network.
+      CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      SIGNER: smoke
     steps:
       - uses: actions/checkout@v4
       - name: Make scripts executable
@@ -267,13 +272,25 @@ jobs:
           exit 1
       - name: Dry-run deploy
         run: ./deploy.sh testnet --yes --dry-run
-      - name: Run interact actions
+      - name: Dry-run every supported interact.sh action
         run: |
           set -euo pipefail
-          for action in deploy initialise register-vasp set-threshold submit-payment; do
-            echo "Running interact.sh action: $action"
-            ./interact.sh testnet "$action" --yes
-          done
+          # Placeholder strkeys: 56 chars each, base32 bodies only, all distinct.
+          G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          G_VASP_ONE="GAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          G_VASP_TWO="GAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          G_BENEFICIARY="GAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          # Non-zero 32-byte public key placeholder (64 lowercase hex chars).
+          PUBLIC_KEY="1100000000000000000000000000000000000000000000000000000000000022"
+
+          ./interact.sh testnet status --dry-run
+          ./interact.sh testnet initialize "$G_ADMIN" --dry-run
+          ./interact.sh testnet register-vasp \
+            "$G_ADMIN" "$G_VASP_ONE" "Smoke VASP" "US" "$PUBLIC_KEY" 365 --dry-run
+          ./interact.sh testnet set-threshold "$CONTRACT_ID" "US" 100000 --dry-run
+          ./interact.sh testnet get-threshold "$CONTRACT_ID" "US" --dry-run
+          ./interact.sh testnet submit-payment \
+            "$G_VASP_ONE" "$G_VASP_TWO" "$G_BENEFICIARY" "$CONTRACT_ID" 1000 --dry-run
       - name: Dump quickstart logs on failure
         if: failure()
         run: docker logs stellar || true
