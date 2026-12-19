@@ -51,6 +51,12 @@ fn bytes_to_vec(bytes: &Bytes) -> std::vec::Vec<u8> {
 fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
     let env = Env::default();
     env.mock_all_auths();
+    // The collision-check campaign runs `DEFAULT_ITERATIONS` (or more via the
+    // env-var override) submissions, which can exceed the default Soroban test
+    // budget when the iteration count is large.  `reset_unlimited()` is kept
+    // here intentionally so the full campaign is not gated by resource limits;
+    // `fuzz_256_submissions_stay_within_default_budget` (below) proves that
+    // exactly 256 submissions stay within the default budget (#191).
     env.cost_estimate().budget().reset_unlimited();
 
     let contract_id = env.register(ComplyRailContract, ());
@@ -137,4 +143,51 @@ fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
         assert_eq!(&entry.address, vasp);
         assert_eq!(client.get_payments_by_vasp(vasp, &true).len(), sent_per_vasp[idx]);
     }
+}
+
+/// Proves that exactly 256 `submit_payment` calls stay within the default
+/// Soroban test budget (#191).  No `reset_unlimited()` is called here.
+#[test]
+fn fuzz_256_submissions_stay_within_default_budget() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(ComplyRailContract, ());
+    let client = ComplyRailContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    client.initialize(&admin);
+
+    let jurisdiction = String::from_str(&env, "US");
+    let name = String::from_str(&env, "Fuzz VASP");
+    let public_key = BytesN::from_array(&env, &[7u8; 32]);
+
+    let vasps: std::vec::Vec<Address> = (0..VASP_COUNT)
+        .map(|_| {
+            let vasp = Address::generate(&env);
+            client.register_vasp(&admin, &vasp, &name, &jurisdiction, &public_key, &None);
+            vasp
+        })
+        .collect();
+
+    let asset = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    // Use an amount that always exceeds the threshold to avoid the threshold
+    // lookup branch from influencing cost consistency.
+    let amount = THRESHOLD * 2;
+
+    let mut rng = XorShift64(SEED);
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+
+    for i in 0..256u32 {
+        let from = rng.below(VASP_COUNT);
+        let to = (from + 1 + rng.below(VASP_COUNT - 1)) % VASP_COUNT;
+
+        let id = client.submit_payment(&vasps[from], &vasps[to], &beneficiary, &asset, &amount);
+        let raw = id.to_array();
+        assert!(seen.insert(raw), "duplicate payment id at iteration {i}");
+    }
+
+    assert_eq!(seen.len(), 256);
+    assert_eq!(client.get_payment_count(), 256);
 }
