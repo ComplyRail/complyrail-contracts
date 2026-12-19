@@ -14,7 +14,7 @@ Threshold jurisdiction: the threshold is looked up by the **beneficiary (receivi
 
 ## Features
 
-- **VASP Registry** — Register VASPs with jurisdiction, public key, and optional expiry. Admins can suspend or revoke entries.
+- **VASP Registry** — Register VASPs with jurisdiction, public key, and optional expiry. A registration's `expiry_days` must be positive and at most `MAX_EXPIRY_DAYS` (3650 days / 10 years) — zero is rejected outright, since it would make the VASP ineligible for any payment from the moment it is registered, and there is no upper bound otherwise (#177, #178). Admins can suspend or revoke entries.
 - **Compliance Thresholds** — Configurable per-asset, per-jurisdiction amount thresholds.
 - **Threshold-gated Payments** — Payments at or above threshold enter `Pending` state; payments below are immediately `Released`.
 - **Attestation Recording** — The beneficiary VASP submits an IVMS101 message hash to transition a payment from `Pending` to `Released`.

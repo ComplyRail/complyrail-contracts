@@ -30,6 +30,12 @@ pub enum ComplyError {
 /// Upper bound on admins, so the admin list cannot grow without limit (#67).
 const MAX_ADMINS: u32 = 16;
 
+/// Upper bound on a VASP registration's length in days, so `expiry_days`
+/// cannot be used to register a VASP for an unbounded span of time (#178).
+/// 3650 days (10 years) comfortably covers any real compliance registration
+/// period while still being a concrete, enforceable ceiling.
+const MAX_EXPIRY_DAYS: u64 = 3650;
+
 /// Contract version. Increment on every breaking interface change.
 pub const VERSION: &str = "1.0.0";
 /// Extend a record once it has less than this many ledgers left (#59).
@@ -232,6 +238,14 @@ impl ComplyRailContract {
         assert!(!env.storage().persistent().has(&vasp), "vasp already registered");
         assert!(!Self::is_admin(&env, &vasp), "an admin cannot be registered as a vasp");
 
+        if let Some(days) = expiry_days {
+            // Zero would set expires_at to "now", making the VASP ineligible
+            // for any payment the instant it is registered (#177).
+            assert!(days > 0, "expiry_days must be positive");
+            // An unbounded registration length defeats the point of an expiry (#178).
+            assert!(days <= MAX_EXPIRY_DAYS, "expiry_days exceeds MAX_EXPIRY_DAYS");
+        }
+
         let expiry = expiry_days.map(|days| {
             days.checked_mul(86400)
                 .and_then(|secs| env.ledger().timestamp().checked_add(secs))
@@ -323,14 +337,29 @@ impl ComplyRailContract {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
+        // Zero would set expires_at to "now", making the VASP immediately
+        // ineligible with no indication why (#176, mirrors #177's register_vasp check).
+        assert!(expires_in_seconds > 0, "expires_in_seconds must be positive");
+
         let mut entry: VaspEntry = env.storage().persistent().get(&vasp).expect("vasp not found");
-        entry.expires_at = Some(env.ledger().timestamp() + expires_in_seconds);
+        // Capture the expiry before mutation so it can be included in the event (#175).
+        let old_expires_at = entry.expires_at;
+        let new_expires_at = env
+            .ledger()
+            .timestamp()
+            .checked_add(expires_in_seconds)
+            .expect("expires_in_seconds overflow");
+        entry.expires_at = Some(new_expires_at);
         entry.updated_at = env.ledger().timestamp();
 
         env.storage().persistent().set(&vasp, &entry);
         // Persistent entries expire unless extended, so every write keeps the record alive (#59).
         env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
-        env.events().publish((symbol_short!("vasp_exp"),), &vasp);
+        // Payload includes old and new expires_at so indexers need no extra read (#175).
+        env.events().publish(
+            (symbol_short!("vasp_exp"),),
+            (vasp.clone(), old_expires_at, new_expires_at),
+        );
     }
 
     pub fn update_vasp_status(env: Env, caller: Address, vasp: Address, status: VaspStatus) {
