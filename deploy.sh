@@ -104,8 +104,10 @@ if [ "$NETWORK" = "public" ]; then
   fi
   echo ""
 fi
-# Pinned build image name and tag
-IMAGE="complyrail-build:latest"
+# Tag the build image with the SHA256 of the Dockerfile so a changed
+# Dockerfile always triggers a rebuild instead of reusing a stale image.
+DOCKERFILE_HASH=$(sha256sum Dockerfile | cut -c1-12)
+IMAGE="complyrail-build:${DOCKERFILE_HASH}"
 
 # Build contract
 echo "📦 Building contract..."
