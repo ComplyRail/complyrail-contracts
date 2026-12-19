@@ -763,3 +763,148 @@ fn test_get_approval_threshold_returns_stored_value() {
     assert_eq!(client.get_approval_threshold(), 2);
 }
 
+// ---------------------------------------------------------------------------
+// #173: a suspended or revoked vasp must not be able to renew itself
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_renew_suspended_vasp_fails() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    register(&env, &client, &admin, &vasp, Some(30));
+    client.update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
+    let before = client.get_vasp(&vasp).expires_at;
+
+    let result = client.try_renew_vasp_registration(&admin, &vasp, &10);
+    assert!(result.is_err(), "renewing a suspended vasp must fail");
+    assert_eq!(client.get_vasp(&vasp).expires_at, before);
+}
+
+#[test]
+fn test_renew_revoked_vasp_fails() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    register(&env, &client, &admin, &vasp, Some(30));
+    client.update_vasp_status(&admin, &vasp, &VaspStatus::Revoked);
+    let before = client.get_vasp(&vasp).expires_at;
+
+    // A revoked vasp renewing itself is the exact scenario #173 closes.
+    let result = client.try_renew_vasp_registration(&vasp, &vasp, &10);
+    assert!(result.is_err(), "renewing a revoked vasp must fail");
+    assert_eq!(client.get_vasp(&vasp).expires_at, before);
+    assert_eq!(client.get_vasp(&vasp).status, VaspStatus::Revoked);
+}
+
+// ---------------------------------------------------------------------------
+// #172: release/reject reasons must be non-empty and bounded
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_release_with_empty_reason_fails() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let result = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, ""));
+    assert!(result.is_err(), "an empty release reason must be rejected");
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+}
+
+#[test]
+fn test_release_with_oversized_reason_fails() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let oversized: std::string::String = "a".repeat(crate::MAX_REASON_LEN as usize + 1);
+    let result = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, &oversized));
+    assert!(result.is_err(), "an oversized release reason must be rejected");
+}
+
+#[test]
+fn test_reject_with_empty_reason_fails() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let result = client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, ""));
+    assert!(result.is_err(), "an empty reject reason must be rejected");
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+}
+
+#[test]
+fn test_reject_with_oversized_reason_fails() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let oversized: std::string::String = "a".repeat(crate::MAX_REASON_LEN as usize + 1);
+    let result = client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, &oversized));
+    assert!(result.is_err(), "an oversized reject reason must be rejected");
+}
+
+// ---------------------------------------------------------------------------
+// #171: the same attestation hash must not cover two different payments
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_attestation_hash_reused_across_payments_fails() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    let payment_1 = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
+    let payment_2 = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
+
+    let shared_hash = BytesN::from_array(&env, &[9u8; 32]);
+    let ivms_version = String::from_str(&env, "1.0");
+
+    // First attestation with this hash succeeds.
+    client.submit_attestation(&to_vasp, &payment_1, &shared_hash, &ivms_version);
+    assert_eq!(client.get_payment(&payment_1).unwrap().status, PaymentStatus::Released);
+
+    // Reusing the same hash for a different payment must be rejected.
+    let result = client.try_submit_attestation(&to_vasp, &payment_2, &shared_hash, &ivms_version);
+    assert!(result.is_err(), "reusing an attestation hash across payments must fail");
+    assert_eq!(client.get_payment(&payment_2).unwrap().status, PaymentStatus::Pending);
+}
+
+// ---------------------------------------------------------------------------
+// #174: set_vasp_expiry_seconds must use checked arithmetic and reject zero
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_set_vasp_expiry_seconds_rejects_zero() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &0u64);
+    assert!(result.is_err(), "zero expires_in_seconds must be rejected");
+}
+
+#[test]
+fn test_set_vasp_expiry_seconds_overflow_panics_not_generic() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    // START is small, so u64::MAX as an offset overflows env.ledger().timestamp() + offset.
+    let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &u64::MAX);
+    assert!(result.is_err(), "an overflowing expires_in_seconds must be rejected, not panic the host");
+}
+
+#[test]
+fn test_set_vasp_expiry_seconds_succeeds() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    client.set_vasp_expiry_seconds(&admin, &vasp, &(10 * DAY));
+    assert_eq!(client.get_vasp(&vasp).expires_at, Some(START + 10 * DAY));
+}
+
