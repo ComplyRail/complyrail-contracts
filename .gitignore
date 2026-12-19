@@ -15,3 +15,15 @@ Thumbs.db
 
 # Soroban
 .soroban/
+
+# CI-generated artifacts and test snapshots
+target-repro-*/
+wasm-sha256.txt
+fuzz-log.txt
+fuzz-failure.txt
+*.log
+snapshots/
+tests/snapshots/
+src/snapshots/
+*.snap
+*.snap.new
