@@ -74,6 +74,9 @@ pub enum PaymentStatus {
     Released,
     Held,
     Rejected,
+    /// The originator reclaimed this payment after its attestation deadline
+    /// passed (#33), distinct from an admin explicitly rejecting it (#166).
+    Reclaimed,
 }
 
 #[derive(Clone, Debug)]

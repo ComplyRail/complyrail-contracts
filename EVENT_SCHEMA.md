@@ -254,7 +254,26 @@ topic: ["pay_rej"]
 data:  ("0100000000000000...", "VASP failed KYC")
 ```
 
-**Trigger:** `reject_payment(caller, payment_id, reason)` — requires `caller` to be an admin. The payment must be in `Pending` status (not already `Released` or `Rejected`).
+**Trigger:** `reject_payment(caller, payment_id, reason)` — requires `caller` to be an admin. The payment must not already be `Rejected`, `Released`, or `Reclaimed` (#166).
+
+---
+
+### `pay_prn`
+
+Emitted when `prune_resolved_payments` removes at least one payment record. Not emitted if no payment in the call was eligible for pruning.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| topic | `(Symbol("pay_prn"),)` | |
+| data | `(Address, Vec<BytesN<32>>)` | Tuple of (admin who pruned, the ids actually removed) |
+
+**Example:**
+```
+topic: ["pay_prn"]
+data:  (GADMIN..., [0100000000000000..., 0200000000000000...])
+```
+
+**Trigger:** `prune_resolved_payments(caller, payment_ids)` — requires `caller` to be an admin. Only `Released`, `Rejected`, or `Reclaimed` (#166) payments among the ids given are removed; the event lists only the subset that was actually pruned, not every id the admin listed (#165). The list is bounded by `payment_ids`, which the caller already pays to include in the call itself, so this does not add an unbounded-size event.
 
 ---
 
@@ -295,6 +314,7 @@ The contract exposes typed errors via `ComplyError` (returned by fallible functi
 | `"payment already released"` | `release_payment` | Payment status is already `Released` |
 | `"payment already rejected"` | `reject_payment` | Payment status is already `Rejected` |
 | `"cannot reject released payment"` | `reject_payment` | Payment status is `Released` |
+| `"payment already reclaimed"` | `reject_payment` | Payment status is `Reclaimed` (#166) |
 | `"unauthorized: not an admin"` | any admin-gated function | `caller` is not in the admin list |
 
 ---

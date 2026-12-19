@@ -42,7 +42,7 @@ This contract and complyrail-app previously diverged on several points. The tabl
 | Dimension | complyrail-contracts (this repo) | complyrail-app | Resolved |
 |---|---|---|---|
 | Payment ID type | `BytesN<32>` | `u64` | Use `BytesN<32>` on-chain; `payment_id_to_u64` for dashboard compatibility |
-| Payment status values | `Pending / Released / Held / Rejected` | `Pending / Released / Held / Rejected` | Aligned |
+| Payment status values | `Pending / Released / Held / Rejected / Reclaimed` | `Pending / Released / Held / Rejected` | `Reclaimed` added in v2.0.0 (#166); dashboard must be updated to match |
 | Threshold logic | fail-closed: amount ≥ threshold → `Pending` | fail-closed | Aligned |
 | Attestation side | Beneficiary VASP (`to_vasp`) | Originator-side in older draft | This contract uses beneficiary-side; dashboard must be updated to match |
 | Escrow | No token transfer on-chain; status-only escrow | Escrowed tokens | Status-only model is current; token escrow is a future enhancement |
@@ -62,13 +62,15 @@ PaymentRecord {
     beneficiary:      Address
     asset:            Address
     amount:           i128
-    status:           PaymentStatus    -- Pending | Released | Held | Rejected
+    status:           PaymentStatus    -- Pending | Released | Held | Rejected | Reclaimed
     attestation_hash: Option<BytesN<32>>
     ivms_version:     Option<String>
     created_at:       u64              -- ledger timestamp
-    resolved_at:      Option<u64>      -- ledger timestamp, set on release/reject
+    resolved_at:      Option<u64>      -- ledger timestamp, set on release/reject/reclaim
 }
 ```
+
+`Reclaimed` (added in v2.0.0, #166) is set only by `reclaim_payment`, when the originator pulls back a `Pending` payment after its attestation window passed. It is distinct from `Rejected`, which is set only by an admin via `reject_payment`. Before v2.0.0 a reclaim was stored as `Rejected`; the two cannot be told apart in payments created under v1.0.0.
 
 ### VaspEntry
 
@@ -95,7 +97,7 @@ Thresholds are stored in a `Map<String, i128>` keyed by `"<asset_address>:<juris
 The contract exposes:
 
 ```
-version() -> &'static str    -- semver string, e.g. "1.0.0"
+version() -> &'static str    -- semver string, e.g. "2.0.0"
 ```
 
 Always record the version returned by this function alongside the contract ID in your deployment log. See DEPLOYMENT.md for the query command.

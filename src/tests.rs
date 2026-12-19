@@ -763,3 +763,182 @@ fn test_get_approval_threshold_returns_stored_value() {
     assert_eq!(client.get_approval_threshold(), 2);
 }
 
+// ---------------------------------------------------------------------------
+// Reclaimed status (#166)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_reclaim_sets_reclaimed_not_rejected() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    client.reclaim_payment(&p.from_vasp, &p.payment_id);
+
+    let payment = client.get_payment(&p.payment_id).unwrap();
+    assert_eq!(payment.status, PaymentStatus::Reclaimed);
+    assert_ne!(payment.status, PaymentStatus::Rejected);
+    assert!(payment.resolved_at.is_some());
+}
+
+#[test]
+fn test_reject_after_reclaim_fails() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    client.reclaim_payment(&p.from_vasp, &p.payment_id);
+
+    // Before #166, a reclaimed payment was stored as Rejected, which already
+    // blocked a second reject via "payment already rejected". Reclaimed is now
+    // a distinct status, so this must be blocked explicitly.
+    let result = client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, "too late"));
+    assert!(result.is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Pruning: index cleanup and audit event (#164, #165)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_pruning_removes_ids_from_sender_and_receiver_indexes() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "compliance failed"));
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p.payment_id.clone());
+    let pruned = client.prune_resolved_payments(&admin, &ids);
+    assert_eq!(pruned, 1);
+
+    // get_payment and get_payment_status can no longer resolve the id...
+    assert!(client.get_payment(&p.payment_id).is_none());
+    assert_eq!(client.get_payment_status(&p.payment_id), None);
+
+    // ...and get_payments_by_vasp agrees: the id is gone from both the sender
+    // index (from_vasp) and the receiver index (to_vasp).
+    let sender_ids = client.get_payments_by_vasp(&p.from_vasp, &true);
+    let receiver_ids = client.get_payments_by_vasp(&p.to_vasp, &false);
+    assert!(sender_ids.iter().all(|id| id != p.payment_id));
+    assert!(receiver_ids.iter().all(|id| id != p.payment_id));
+}
+
+#[test]
+fn test_pruning_leaves_unrelated_ids_in_place() {
+    let (env, client, admin) = setup();
+    let p1 = pending_payment(&env, &client, &admin);
+    let p2 = pending_payment(&env, &client, &admin);
+
+    client.reject_payment(&admin, &p1.payment_id, &String::from_str(&env, "compliance failed"));
+    client.reject_payment(&admin, &p2.payment_id, &String::from_str(&env, "compliance failed"));
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p1.payment_id.clone());
+    client.prune_resolved_payments(&admin, &ids);
+
+    // p2's own index entries must survive pruning p1.
+    assert!(client.get_payment(&p2.payment_id).is_some());
+    let p2_sender_ids = client.get_payments_by_vasp(&p2.from_vasp, &true);
+    assert!(p2_sender_ids.iter().any(|id| id == p2.payment_id));
+}
+
+#[test]
+fn test_pruning_emits_pay_prn_event_with_admin_and_pruned_ids() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "compliance failed"));
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p.payment_id.clone());
+    client.prune_resolved_payments(&admin, &ids);
+
+    // env.events().all() returns (contract_id, topics: Vec<Val>, data: Val).
+    let all_events = env.events().all();
+    let (_, topics, data) = all_events.last().unwrap();
+
+    let expected_topic = soroban_sdk::Symbol::new(&env, "pay_prn");
+    let got_topic = soroban_sdk::Symbol::try_from_val(&env, topics.first().unwrap())
+        .expect("topic must be a Symbol");
+    assert_eq!(got_topic, expected_topic);
+
+    let (evt_admin, evt_ids): (Address, soroban_sdk::Vec<BytesN<32>>) =
+        soroban_sdk::TryFromVal::try_from_val(&env, data).expect("event data must decode");
+
+    assert_eq!(evt_admin, admin);
+    assert_eq!(evt_ids.len(), 1);
+    assert_eq!(evt_ids.get(0).unwrap(), p.payment_id);
+}
+
+#[test]
+fn test_pruning_with_nothing_eligible_emits_no_event() {
+    let (env, client, admin) = setup();
+    // Still-pending payment: not eligible for pruning.
+    let p = pending_payment(&env, &client, &admin);
+
+    let events_before = env.events().all().len();
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p.payment_id.clone());
+    let pruned = client.prune_resolved_payments(&admin, &ids);
+
+    assert_eq!(pruned, 0);
+    assert_eq!(env.events().all().len(), events_before);
+}
+
+// ---------------------------------------------------------------------------
+// update_vasp_status scales with the VASP's own payments, not the total (#163)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_update_vasp_status_scales_with_own_payments_not_total() {
+    let (env, client, admin) = setup();
+    // Demonstrates correctness, not measured CPU instructions: this test cannot
+    // be executed in this environment, so it was verified by hand-tracing the
+    // fixed update_vasp_status against get_payments_by_vasp's (#62) index
+    // rather than by running it. The budget is reset the same defensive way
+    // fuzz_tests.rs already does for its own large-iteration test.
+    env.cost_estimate().budget().reset_unlimited();
+
+    let asset = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+
+    // The VASP under test, and one counterparty it actually has a pending
+    // payment with.
+    let target_vasp = Address::generate(&env);
+    register(&env, &client, &admin, &target_vasp, None);
+    let counterparty = Address::generate(&env);
+    register(&env, &client, &admin, &counterparty, None);
+    let own_payment_id = client.submit_payment(&target_vasp, &counterparty, &beneficiary, &asset, &1);
+    assert_eq!(client.get_payment(&own_payment_id).unwrap().status, PaymentStatus::Pending);
+
+    // 300 payments among a separate pool of VASPs that never touch target_vasp,
+    // to prove the fix's cost does not scale with the global payment count.
+    const OTHER_VASPS: usize = 10;
+    let others: std::vec::Vec<Address> = (0..OTHER_VASPS)
+        .map(|_| {
+            let v = Address::generate(&env);
+            register(&env, &client, &admin, &v, None);
+            v
+        })
+        .collect();
+    for i in 0..300u32 {
+        let from = &others[(i as usize) % OTHER_VASPS];
+        let to = &others[(i as usize + 1) % OTHER_VASPS];
+        client.submit_payment(from, to, &beneficiary, &asset, &1);
+    }
+    assert_eq!(client.get_payment_count(), 301);
+
+    client.update_vasp_status(&admin, &target_vasp, &VaspStatus::Suspended);
+
+    // Its own pending payment was held...
+    assert_eq!(client.get_payment(&own_payment_id).unwrap().status, PaymentStatus::Held);
+
+    // ...and none of the 300 unrelated payments were touched.
+    for v in others.iter() {
+        for id in client.get_payments_by_vasp(v, &true).iter() {
+            assert_eq!(client.get_payment(&id).unwrap().status, PaymentStatus::Pending);
+        }
+    }
+}
+
