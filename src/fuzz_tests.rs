@@ -5,8 +5,11 @@
 //! (VASP addresses, admin address, or the instance-storage symbol keys).
 //!
 //! The run is deterministic: a fixed seed drives a small xorshift PRNG, and the
-//! iteration count defaults to `DEFAULT_ITERATIONS`. CI runs the default; set
-//! `PAYMENT_ID_FUZZ_ITERATIONS` locally to run a longer campaign.
+//! iteration count defaults to `DEFAULT_ITERATIONS`. CI runs the default; the
+//! scheduled workflow (.github/workflows/fuzz.yml) sets
+//! `PAYMENT_ID_FUZZ_ITERATIONS` for longer campaigns, and prints a
+//! machine-readable `payment_id_fuzz seed=... iterations=...` line so failures
+//! can be reproduced from the captured log.
 
 use crate::{ComplyRailContract, ComplyRailContractClient, PaymentStatus};
 use soroban_sdk::{
@@ -91,6 +94,7 @@ fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
     }
 
     let n = iterations();
+    println!("payment_id_fuzz seed={SEED:#018x} iterations={n}");
     let mut rng = XorShift64(SEED);
     let mut seen: HashSet<[u8; 32]> = HashSet::new();
     let mut sent_per_vasp = [0u32; VASP_COUNT];

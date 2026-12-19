@@ -1,0 +1,67 @@
+name: Payment ID fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Number of payment-id fuzz iterations to run"
+        required: false
+        default: "100000"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.85.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the payment-id fuzz campaign
+        env:
+          FUZZ_TEST_NAME: fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys
+          SCHEDULED_ITERATIONS: "100000"
+        run: |
+          set -uo pipefail
+          REQUESTED_ITERATIONS="${{ github.event.inputs.iterations }}"
+          if [ -z "$REQUESTED_ITERATIONS" ]; then
+            REQUESTED_ITERATIONS="$SCHEDULED_ITERATIONS"
+          fi
+          if ! printf '%s' "$REQUESTED_ITERATIONS" | grep -Eq '^[0-9]+$'; then
+            echo "::error::iterations input must be a positive integer: $REQUESTED_ITERATIONS"
+            exit 1
+          fi
+          export PAYMENT_ID_FUZZ_ITERATIONS="$REQUESTED_ITERATIONS"
+          echo "Running $FUZZ_TEST_NAME with PAYMENT_ID_FUZZ_ITERATIONS=$PAYMENT_ID_FUZZ_ITERATIONS"
+          cargo test --locked "$FUZZ_TEST_NAME" -- --exact --nocapture 2>&1 | tee fuzz-log.txt
+          STATUS="${PIPESTATUS[0]}"
+          if [ "$STATUS" -eq 0 ]; then
+            echo "Fuzz campaign passed for $PAYMENT_ID_FUZZ_ITERATIONS iterations."
+            exit 0
+          fi
+          echo "::error::Fuzz campaign failed with cargo exit status $STATUS."
+          SEED_LINE="$(grep -Eo 'payment_id_fuzz seed=0x[0-9a-f]+ iterations=[0-9]+' fuzz-log.txt | tail -n 1 || true)"
+          FAILING_ITERATION="$(grep -Eo 'iteration [0-9]+' fuzz-log.txt | tail -n 1 || true)"
+          {
+            echo "test: $FUZZ_TEST_NAME"
+            echo "seed_line: ${SEED_LINE:-<not found>}"
+            echo "requested_iterations: $REQUESTED_ITERATIONS"
+            echo "failing_iteration: ${FAILING_ITERATION:-<not found>}"
+            echo "cargo_exit_status: $STATUS"
+          } > fuzz-failure.txt
+          cat fuzz-failure.txt
+          exit 1
+      - name: Upload fuzz failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: payment-id-fuzz-failure
+          path: |
+            fuzz-failure.txt
+            fuzz-log.txt
+          if-no-files-found: error
