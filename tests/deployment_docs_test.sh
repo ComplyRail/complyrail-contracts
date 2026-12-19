@@ -13,6 +13,13 @@ case "${1:-}" in
       exit 1
     fi
     ;;
+  282)
+    count=$(grep -F -c 'docker run --rm -v "$(pwd)":/workspace complyrail-build:latest' "$DEPLOYMENT_DOC" || true)
+    if [[ "$count" -ne 2 ]]; then
+      echo "Expected both Docker commands to quote the current working directory" >&2
+      exit 1
+    fi
+    ;;
   *)
     echo "Usage: $0 {281|282|283|284}" >&2
     exit 2
