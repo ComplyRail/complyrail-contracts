@@ -26,6 +26,17 @@ case "${1:-}" in
       exit 1
     fi
     ;;
+  284)
+    template_fields=$(jq -r 'keys | sort | join(" ")' "$TESTNET_TEMPLATE")
+    output_fields=$(sed -n '/cat > "\$DEPLOYMENT_FILE" <<JSON/,/^JSON$/p' "$DEPLOY_SCRIPT" \
+      | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p' | sort | tr '\n' ' ' | sed 's/ $//')
+    if [[ "$template_fields" != "$output_fields" ]]; then
+      echo "testnet.json and deploy.sh must write the same deployment fields" >&2
+      echo "Template: $template_fields" >&2
+      echo "Script:   $output_fields" >&2
+      exit 1
+    fi
+    ;;
   *)
     echo "Usage: $0 {281|282|283|284}" >&2
     exit 2
