@@ -763,3 +763,110 @@ fn test_get_approval_threshold_returns_stored_value() {
     assert_eq!(client.get_approval_threshold(), 2);
 }
 
+// ---------------------------------------------------------------------------
+// Held-payment lifecycle: pruning, reactivation, reclaim (#160, #161, #162)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_prune_then_suspend_does_not_panic() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    // Resolve and prune the payment.
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "done"));
+    let pruned = client.prune_resolved_payments(&admin, &soroban_sdk::vec![&env, p.payment_id.clone()]);
+    assert_eq!(pruned, 1);
+    assert!(client.get_payment(&p.payment_id).is_none());
+
+    // Suspending either VASP must not panic on the now-missing payment id.
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    client.update_vasp_status(&admin, &p.to_vasp, &VaspStatus::Suspended);
+}
+
+#[test]
+fn test_prune_removes_pruned_id_from_sender_and_receiver_index() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "done"));
+
+    let before_sender = client.get_payments_by_vasp(&p.from_vasp, &true);
+    let before_receiver = client.get_payments_by_vasp(&p.to_vasp, &false);
+    assert!(before_sender.iter().any(|id| id == p.payment_id));
+    assert!(before_receiver.iter().any(|id| id == p.payment_id));
+
+    client.prune_resolved_payments(&admin, &soroban_sdk::vec![&env, p.payment_id.clone()]);
+
+    let after_sender = client.get_payments_by_vasp(&p.from_vasp, &true);
+    let after_receiver = client.get_payments_by_vasp(&p.to_vasp, &false);
+    assert!(!after_sender.iter().any(|id| id == p.payment_id));
+    assert!(!after_receiver.iter().any(|id| id == p.payment_id));
+}
+
+#[test]
+fn test_reactivation_restores_held_payment_within_window() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Active);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+
+    // Now attestable again.
+    let message_hash = BytesN::from_array(&env, &[2u8; 32]);
+    client.submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &String::from_str(&env, "1.0"));
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+}
+
+#[test]
+fn test_reactivation_after_deadline_leaves_payment_held() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    // Move past the attestation deadline before reactivating.
+    env.ledger().set_timestamp(START + 8 * DAY);
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Active);
+
+    // Still Held: the window has already closed, so it was not restored to Pending.
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+}
+
+#[test]
+fn test_reclaim_held_payment_after_deadline() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    // Too early: deadline has not passed yet.
+    assert!(client.try_reclaim_payment(&p.from_vasp, &p.payment_id).is_err());
+
+    env.ledger().set_timestamp(START + 8 * DAY);
+    client.reclaim_payment(&p.from_vasp, &p.payment_id);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
+}
+
+#[test]
+fn test_admin_can_release_and_reject_held_payment() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "manual release while held"));
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+
+    // Separate payment to exercise reject on Held.
+    let p2 = pending_payment(&env, &client, &admin);
+    client.update_vasp_status(&admin, &p2.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p2.payment_id).unwrap().status, PaymentStatus::Held);
+    client.reject_payment(&admin, &p2.payment_id, &String::from_str(&env, "manual reject while held"));
+    assert_eq!(client.get_payment(&p2.payment_id).unwrap().status, PaymentStatus::Rejected);
+}
+

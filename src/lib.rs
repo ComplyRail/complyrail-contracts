@@ -365,6 +365,27 @@ impl ComplyRailContract {
                     env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
                 }
             }
+        } else {
+            // Reactivation: a VASP's Held payments resume as Pending if the
+            // attestation window has not yet closed, so they can be attested
+            // or admin-resolved again (#161). The deadline is derived from
+            // `created_at`, which is untouched here, so it is preserved exactly.
+            let now = env.ledger().timestamp();
+            for as_sender in [true, false] {
+                let ids = Self::get_payments_by_vasp(env.clone(), vasp.clone(), as_sender);
+                for payment_id in ids.iter() {
+                    if let Some(mut payment) = env.storage().persistent().get::<_, PaymentRecord>(&payment_id) {
+                        if payment.status == PaymentStatus::Held
+                            && now <= payment.created_at + PAYMENT_WINDOW_SECS
+                        {
+                            payment.status = PaymentStatus::Pending;
+                            env.storage().persistent().set(&payment_id, &payment);
+                            // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+                            env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+                        }
+                    }
+                }
+            }
         }
 
         // Typed payload: the VASP and its new status, so consumers need no lookup (#50).
@@ -683,6 +704,10 @@ impl ComplyRailContract {
     }
 
     /// Let the sender reclaim a payment whose attestation window has passed (#33).
+    ///
+    /// A `Held` payment (its VASP was suspended or revoked while pending) can
+    /// also be reclaimed once the deadline passes, so a sender is not stuck
+    /// waiting on a VASP that may never be reactivated (#160).
     pub fn reclaim_payment(env: Env, from_vasp: Address, payment_id: BytesN<32>) {
         from_vasp.require_auth();
 
@@ -692,7 +717,10 @@ impl ComplyRailContract {
             .expect("payment not found");
 
         assert!(payment.from_vasp == from_vasp, "only the sender can reclaim");
-        assert!(payment.status == PaymentStatus::Pending, "payment not pending");
+        assert!(
+            payment.status == PaymentStatus::Pending || payment.status == PaymentStatus::Held,
+            "payment not reclaimable"
+        );
         assert!(
             env.ledger().timestamp() > payment.created_at + PAYMENT_WINDOW_SECS,
             "payment deadline has not passed"
@@ -711,6 +739,10 @@ impl ComplyRailContract {
     ///
     /// The admin lists the payment IDs. Only released or rejected payments are
     /// removed. Returns how many payments were removed.
+    ///
+    /// A pruned id is also dropped from `pay_ids` and from both VASPs' `pidx`
+    /// entries, so `update_vasp_status` and `get_payments_by_vasp` never see a
+    /// dangling reference to a payment that no longer exists (#162).
     pub fn prune_resolved_payments(
         env: Env,
         caller: Address,
@@ -729,6 +761,9 @@ impl ComplyRailContract {
             }
 
             env.storage().persistent().remove(&payment_id);
+            Self::remove_from_pay_ids(&env, &payment_id);
+            Self::remove_from_index(&env, &payment.from_vasp, true, &payment_id);
+            Self::remove_from_index(&env, &payment.to_vasp, false, &payment_id);
             pruned += 1;
         }
         pruned
@@ -743,6 +778,39 @@ impl ComplyRailContract {
             .unwrap_or_else(|| soroban_sdk::Vec::new(env));
         ids.push_back(payment_id.clone());
         env.storage().persistent().set(&key, &ids);
+        env.storage().persistent().extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+    }
+
+    /// Drop a payment id from the global `pay_ids` list (#162).
+    fn remove_from_pay_ids(env: &Env, payment_id: &BytesN<32>) {
+        let key = symbol_short!("pay_ids");
+        let ids: soroban_sdk::Vec<BytesN<32>> = env.storage()
+            .instance()
+            .get(&key)
+            .unwrap_or_else(|| soroban_sdk::Vec::new(env));
+        let mut kept = soroban_sdk::Vec::new(env);
+        for id in ids.iter() {
+            if &id != payment_id {
+                kept.push_back(id);
+            }
+        }
+        env.storage().instance().set(&key, &kept);
+    }
+
+    /// Drop a payment id from a VASP's sender or receiver index (#162).
+    fn remove_from_index(env: &Env, vasp: &Address, as_sender: bool, payment_id: &BytesN<32>) {
+        let key = (symbol_short!("pidx"), vasp.clone(), as_sender);
+        let ids: soroban_sdk::Vec<BytesN<32>> = env.storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| soroban_sdk::Vec::new(env));
+        let mut kept = soroban_sdk::Vec::new(env);
+        for id in ids.iter() {
+            if &id != payment_id {
+                kept.push_back(id);
+            }
+        }
+        env.storage().persistent().set(&key, &kept);
         env.storage().persistent().extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
     }
 
