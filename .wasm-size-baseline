@@ -8,7 +8,7 @@
 # The value below is the budget limit (baseline + allowed headroom).
 #
 # To update after an intentional size change:
-#   1. Build the contract: `cargo build --release --target wasm32-unknown-unknown`
+#   1. Build the contract: `cargo build --release --target wasm32v1-none`
 #   2. Record the new artifact size in bytes.
 #   3. Update the value below (optionally add a small headroom margin).
 #

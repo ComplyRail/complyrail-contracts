@@ -286,6 +286,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
       - name: Install Stellar CLI
         run: |
@@ -297,12 +299,28 @@ jobs:
           stellar keys generate caller --network local --fund
           stellar keys generate vasp --network local --fund
           stellar keys generate beneficiary --network local --fund
+      - name: Build the wasm32v1-none artifact
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target wasm32v1-none
+          WASM_PATH="target/wasm32v1-none/release/complyrail_contracts.wasm"
+          if [ ! -f "$WASM_PATH" ]; then
+            echo "::error::Build did not produce $WASM_PATH"
+            exit 1
+          fi
+          echo "Built $WASM_PATH ($(stat -c%s "$WASM_PATH") bytes)"
       - name: Deploy contract
         run: |
+          set -euo pipefail
+          WASM_PATH="target/wasm32v1-none/release/complyrail_contracts.wasm"
           CONTRACT_ID=$(stellar contract deploy \
-            --wasm target/wasm32-unknown-unknown/release/*.wasm \
+            --wasm "$WASM_PATH" \
             --source deployer \
             --network local)
+          if ! printf '%s' "$CONTRACT_ID" | grep -Eq '^C[A-Z2-7]{55}$'; then
+            echo "::error::stellar contract deploy did not return a valid contract strkey: $CONTRACT_ID"
+            exit 1
+          fi
           echo "CONTRACT_ID=$CONTRACT_ID" >> "$GITHUB_ENV"
       - name: Resolve addresses and public key
         run: |

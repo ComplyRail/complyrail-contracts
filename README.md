@@ -94,13 +94,13 @@ Run the following from the repository root:
 
 ```sh
 # 1. Install the WASM target (once per toolchain)
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32v1-none
 
 # 2. Build the contract for the WASM target
-cargo build --release --target wasm32-unknown-unknown --locked
+cargo build --release --target wasm32v1-none --locked
 
 # 3. Compute the SHA-256 hash of the resulting WASM
-sha256sum target/wasm32-unknown-unknown/release/complyrail_contracts.wasm
+sha256sum target/wasm32v1-none/release/complyrail_contracts.wasm
 ```
 
 The `--locked` flag ensures the build uses exactly the dependency versions recorded in `Cargo.lock`. `Cargo.lock` is committed to this repository specifically to pin dependencies, so a build from the same commit resolves the same crate versions.
