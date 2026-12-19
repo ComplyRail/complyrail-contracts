@@ -704,14 +704,13 @@ fn test_approve_on_already_executed_proposal_is_rejected() {
 #[test]
 fn test_non_admin_cannot_approve_proposal() {
     let (env, client, admin) = setup();
-    let admin2 = add_second_admin(&env, &client, &admin);
+    let _admin2 = add_second_admin(&env, &client, &admin);
 
     client.set_approval_threshold(&admin, &2);
     let proposal_id = client.set_registry_frozen(&admin, &true);
 
     // A random non-admin tries to push the proposal over the threshold.
     let outsider = Address::generate(&env);
-    let _ = admin2; // silence unused warning
     let result = client.try_approve_action(&outsider, &proposal_id);
     assert!(result.is_err(), "non-admin must not be able to approve a proposal");
     assert!(!client.is_registry_frozen());

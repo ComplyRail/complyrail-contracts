@@ -15,3 +15,24 @@ Thumbs.db
 
 # Soroban
 .soroban/
+
+# Test snapshots
+__snapshots__/
+*.snap
+*.snap.new
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Compiled WASM artifacts (reproduced by build)
+*.wasm
+
+# Fuzz corpus and artifacts
+fuzz/corpus/
+fuzz/artifacts/
+
+# Misc editor / tool output
+*.orig
+*.bak
