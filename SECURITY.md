@@ -34,3 +34,7 @@ Out of scope:
 - Off-chain IVMS101 message handling (outside this repository)
 - Stellar network-layer issues (report to the Stellar Development Foundation)
 - Issues in third-party dependencies (report upstream)
+
+## Registry Freeze Scope (#186)
+
+`set_registry_frozen` is an emergency switch that only blocks `submit_payment`. It does not block `submit_attestation`, `release_payment`, or `reject_payment`. This is intentional: the freeze exists to stop new payments from being created while an incident is investigated, not to stop resolution of payments that already exist. Extending the freeze to those three functions would strand every in-flight payment — including ones with no connection to whatever triggered the freeze — until an admin lifts it, which is a worse outcome for VASPs than leaving their normal resolution paths open. Admin release/reject already functions as the always-available recourse described in `THREAT_MODEL.md`'s attack #10, and that recourse should not itself be disabled by the same switch meant to contain a different problem.

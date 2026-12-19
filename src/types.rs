@@ -23,6 +23,13 @@ pub struct Proposal {
     pub approvals: soroban_sdk::Vec<Address>,
     /// Whether the proposal has already been executed (guards against re-execution).
     pub executed: bool,
+    /// Number of approvals required, captured when the proposal was created so a
+    /// later change to the live threshold cannot retroactively affect it (#183).
+    pub required_approvals: i32,
+    /// Ledger time after which no further approvals are accepted (#184).
+    pub expires_at: u64,
+    /// Ledger time the proposal executed, `None` while still open (#184).
+    pub executed_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

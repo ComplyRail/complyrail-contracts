@@ -16,6 +16,14 @@ use types::*;
 /// How long a payment may stay pending before it can no longer be attested (#33).
 const PAYMENT_WINDOW_SECS: u64 = 7 * 86400;
 
+/// How long a governance proposal stays open for approval before it expires
+/// and can no longer be approved (#184). Chosen to match the existing
+/// `PAYMENT_WINDOW_SECS` magnitude used elsewhere in this contract.
+const PROPOSAL_EXPIRY_SECS: u64 = 7 * 86400;
+/// How long an executed proposal is kept in storage before it becomes
+/// eligible for opportunistic removal (#184).
+const PROPOSAL_RETENTION_SECS: u64 = 30 * 86400;
+
 /// Errors a caller can match on, instead of a panic or a bare `None` (#46).
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -25,6 +33,8 @@ pub enum ComplyError {
     ProposalNotFound = 2,
     AlreadyApproved = 3,
     ProposalAlreadyExecuted = 4,
+    /// The proposal's approval window has passed (#184).
+    ProposalExpired = 5,
 }
 
 /// Upper bound on admins, so the admin list cannot grow without limit (#67).
@@ -175,6 +185,12 @@ impl ComplyRailContract {
             return Err(ComplyError::ProposalAlreadyExecuted);
         }
 
+        // A proposal whose approval window has passed can no longer collect
+        // approvals, so an approval given months earlier cannot trigger it (#184).
+        if env.ledger().timestamp() > proposal.expires_at {
+            return Err(ComplyError::ProposalExpired);
+        }
+
         // Guard against double-voting.
         for existing in proposal.approvals.iter() {
             if existing == caller {
@@ -184,11 +200,13 @@ impl ComplyRailContract {
 
         proposal.approvals.push_back(caller.clone());
 
-        let min_appr = Self::get_min_approvals(&env);
-        let ready = proposal.approvals.len() as i32 >= min_appr;
+        // Use the threshold captured when the proposal was created, not
+        // whatever the live threshold happens to be now (#183).
+        let ready = proposal.approvals.len() as i32 >= proposal.required_approvals;
 
         if ready {
             proposal.executed = true;
+            proposal.executed_at = Some(env.ledger().timestamp());
             env.storage().instance().set(&key, &proposal);
             Self::execute_proposal(&env, &proposal.kind);
             env.events().publish(
@@ -426,6 +444,9 @@ impl ComplyRailContract {
             !Self::is_admin(&env, &from_vasp) && !Self::is_admin(&env, &to_vasp),
             "an admin cannot be a payment party"
         );
+        // The freeze is deliberately scoped to new submissions only, not to
+        // resolving payments already in flight (#186): see the "Registry
+        // freeze scope" section in README.md and SECURITY.md for the reasoning.
         assert!(!Self::is_registry_frozen(env.clone()), "registry is frozen");
 
         let from_entry: VaspEntry = env.storage().persistent().get(&from_vasp).expect("from_vasp not registered");
@@ -553,6 +574,10 @@ impl ComplyRailContract {
         page
     }
 
+    /// Deliberately does NOT check `is_registry_frozen` (#186): a registry
+    /// freeze is intended to stop new payments from entering the pipeline
+    /// while an issue is investigated, not to strand payments already
+    /// submitted with no way to resolve them. See README.md/SECURITY.md.
     pub fn submit_attestation(
         env: Env,
         caller_vasp: Address,
@@ -619,6 +644,8 @@ impl ComplyRailContract {
         env.events().publish((symbol_short!("att_sub"),), (payment_id.clone(), caller_vasp));
     }
 
+    /// Deliberately does NOT check `is_registry_frozen` (#186): see
+    /// `submit_attestation`'s doc comment above for the reasoning.
     pub fn release_payment(env: Env, caller: Address, payment_id: BytesN<32>, reason: String) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
@@ -657,6 +684,8 @@ impl ComplyRailContract {
         );
     }
 
+    /// Deliberately does NOT check `is_registry_frozen` (#186): see
+    /// `submit_attestation`'s doc comment above for the reasoning.
     pub fn reject_payment(env: Env, caller: Address, payment_id: BytesN<32>, reason: String) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
@@ -796,6 +825,27 @@ impl ComplyRailContract {
             .instance()
             .get(&symbol_short!("prop_ctr"))
             .unwrap_or(0u32);
+
+        // Reject a second open proposal of the same kind (#185). A proposal
+        // that has already executed, or whose approval window has passed
+        // without executing, does not count as open: `id` here equals the
+        // number of proposals created so far, so this scans exactly the
+        // existing ones.
+        let now = env.ledger().timestamp();
+        for existing_id in 0..id {
+            let existing: Option<Proposal> =
+                env.storage().instance().get(&(symbol_short!("prop"), existing_id));
+            if let Some(existing) = existing {
+                if existing.kind == kind && !existing.executed && now <= existing.expires_at {
+                    panic!("an open proposal of this kind already exists");
+                }
+            }
+        }
+
+        // Opportunistically remove one old, already-executed proposal whose
+        // retention window has passed, so storage does not grow forever (#184).
+        Self::gc_one_old_proposal(env, id);
+
         let next_id = id + 1;
         env.storage()
             .instance()
@@ -808,6 +858,9 @@ impl ComplyRailContract {
             kind: kind.clone(),
             approvals,
             executed: false,
+            required_approvals: Self::get_min_approvals(env),
+            expires_at: now + PROPOSAL_EXPIRY_SECS,
+            executed_at: None,
         };
 
         env.storage()
@@ -820,6 +873,38 @@ impl ComplyRailContract {
         );
 
         id
+    }
+
+    /// Checks exactly one proposal (selected by a rotating cursor) each time a
+    /// new proposal is created, and removes it if it has already executed and
+    /// its retention window has passed (#184). Soroban has no native
+    /// scheduled/cron execution, so this amortizes cleanup across normal
+    /// calls instead of guaranteeing immediate removal: a proposal is only
+    /// ever inspected when some later proposal is created.
+    fn gc_one_old_proposal(env: &Env, existing_count: u32) {
+        if existing_count == 0 {
+            return;
+        }
+        let cursor: u32 = env
+            .storage()
+            .instance()
+            .get(&symbol_short!("prop_gc"))
+            .unwrap_or(0u32);
+        let candidate_id = cursor % existing_count;
+        let key = (symbol_short!("prop"), candidate_id);
+
+        let existing: Option<Proposal> = env.storage().instance().get(&key);
+        if let Some(existing) = existing {
+            if let Some(executed_at) = existing.executed_at {
+                if env.ledger().timestamp() > executed_at + PROPOSAL_RETENTION_SECS {
+                    env.storage().instance().remove(&key);
+                }
+            }
+        }
+
+        env.storage()
+            .instance()
+            .set(&symbol_short!("prop_gc"), &cursor.wrapping_add(1));
     }
 
     /// Execute the action described by `kind`. Called when approvals reach threshold.

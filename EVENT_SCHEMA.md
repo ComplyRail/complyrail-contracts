@@ -270,6 +270,7 @@ The contract exposes typed errors via `ComplyError` (returned by fallible functi
 | 2 | `ProposalNotFound` | `approve_action` | No proposal with the given ID |
 | 3 | `AlreadyApproved` | `approve_action` | Caller already voted on this proposal |
 | 4 | `ProposalAlreadyExecuted` | `approve_action` | Proposal has already been executed |
+| 5 | `ProposalExpired` | `approve_action` | Proposal's 7-day approval window has passed (#184) |
 
 ### Panic messages
 
@@ -277,6 +278,7 @@ The contract exposes typed errors via `ComplyError` (returned by fallible functi
 |---|---|---|
 | `"admin already exists"` | `add_admin` | `new_admin` is already in the admin list |
 | `"threshold must be positive"` | `set_approval_threshold` | `threshold <= 0` |
+| `"an open proposal of this kind already exists"` | `propose_action`, `set_registry_frozen`, `set_approval_threshold` | An unexpired, unexecuted proposal of the same `ProposalKind` is already open (#185) |
 | `"vasp not found"` | `renew_vasp_registration`, `update_vasp_status`, `submit_attestation` | No entry exists for the given VASP address |
 | `"from_vasp not registered"` | `submit_payment` | `from_vasp` has no entry in storage |
 | `"to_vasp not registered"` | `submit_payment` | `to_vasp` has no entry in storage |
