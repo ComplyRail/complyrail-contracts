@@ -465,7 +465,11 @@ impl ComplyRailContract {
             ivms_version: None,
             created_at: env.ledger().timestamp(),
             resolved_at: if status == PaymentStatus::Released { Some(env.ledger().timestamp()) } else { None },
-            resolution_reason: None,
+            resolution_reason: if status == PaymentStatus::Released {
+                Some(String::from_str(&env, "below threshold - auto-released"))
+            } else {
+                None
+            },
         };
 
         env.storage().persistent().set(&payment_id, &payment);
@@ -484,8 +488,23 @@ impl ComplyRailContract {
         // Amount, parties and asset are in the event so indexers need no lookup (#38).
         env.events().publish(
             (symbol_short!("pay_sub"),),
-            (payment_id.clone(), from_vasp, to_vasp, asset, amount),
+            (payment_id.clone(), from_vasp.clone(), to_vasp, asset, amount),
         );
+
+        // A below-threshold payment is released in this same call, so indexers
+        // watching pay_rel for the resolution outcome see it here too, instead
+        // of needing special-case logic for the auto-release path (#169).
+        if status == PaymentStatus::Released {
+            env.events().publish(
+                (symbol_short!("pay_rel"),),
+                (
+                    payment_id.clone(),
+                    from_vasp,
+                    amount,
+                    String::from_str(&env, "below threshold - auto-released"),
+                ),
+            );
+        }
 
         payment_id
     }
@@ -610,13 +629,17 @@ impl ComplyRailContract {
 
         payment.status = PaymentStatus::Released;
         payment.attestation_hash = Some(message_hash.clone());
-        payment.ivms_version = Some(ivms_version);
+        payment.ivms_version = Some(ivms_version.clone());
         payment.resolved_at = Some(env.ledger().timestamp());
 
         env.storage().persistent().set(&payment_id, &payment);
         // Persistent entries expire unless extended, so every write keeps the record alive (#59).
         env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
-        env.events().publish((symbol_short!("att_sub"),), (payment_id.clone(), caller_vasp));
+        // The hash and IVMS version are in the event so an indexer needs no extra read (#170).
+        env.events().publish(
+            (symbol_short!("att_sub"),),
+            (payment_id.clone(), caller_vasp, message_hash, ivms_version),
+        );
     }
 
     pub fn release_payment(env: Env, caller: Address, payment_id: BytesN<32>, reason: String) {
@@ -642,6 +665,16 @@ impl ComplyRailContract {
         assert!(to_entry.status == VaspStatus::Active, "to_vasp not active");
         if let Some(expires) = to_entry.expires_at {
             assert!(env.ledger().timestamp() < expires, "to_vasp registration expired");
+        }
+
+        // The originator must still be eligible too, matching submit_attestation (#168).
+        let from_entry: VaspEntry = env.storage()
+            .persistent()
+            .get(&payment.from_vasp)
+            .expect("from_vasp not registered");
+        assert!(from_entry.status == VaspStatus::Active, "from_vasp not active");
+        if let Some(expires) = from_entry.expires_at {
+            assert!(env.ledger().timestamp() < expires, "from_vasp registration expired");
         }
 
         payment.status = PaymentStatus::Released;
@@ -700,11 +733,16 @@ impl ComplyRailContract {
 
         payment.status = PaymentStatus::Rejected;
         payment.resolved_at = Some(env.ledger().timestamp());
+        payment.resolution_reason = Some(String::from_str(&env, "deadline passed"));
 
         env.storage().persistent().set(&payment_id, &payment);
         // Persistent entries expire unless extended, so every write keeps the record alive (#59).
         env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
-        env.events().publish((symbol_short!("pay_rec"),), &payment_id);
+        // Amount and sender are in the event, matching release/reject, so an indexer needs no extra read (#167).
+        env.events().publish(
+            (symbol_short!("pay_rec"),),
+            (payment_id.clone(), from_vasp, payment.amount),
+        );
     }
 
     /// Remove resolved payments from active storage (#66).

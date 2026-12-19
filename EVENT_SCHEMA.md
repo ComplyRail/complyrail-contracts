@@ -189,15 +189,15 @@ Emitted when a payment is submitted.
 | Field | Type | Description |
 |-------|------|-------------|
 | topic | `(Symbol("pay_sub"),)` | |
-| data | `BytesN<32>` | The generated payment ID (32-byte little-endian counter padded to 32 bytes) |
+| data | `(BytesN<32>, Address, Address, Address, i128)` | Tuple of (payment ID, `from_vasp`, `to_vasp`, `asset`, `amount`) |
 
 **Example:**
 ```
 topic: ["pay_sub"]
-data:  0000000000000000000000000000000000000000000000000000000000000000  (payment ID #0, hex)
+data:  (0000000000000000000000000000000000000000000000000000000000000000, GAFROM..., GBTO..., GDASSET..., 50000000000)
 ```
 
-**Trigger:** `submit_payment(from_vasp, to_vasp, beneficiary, asset, amount)`. Both VASPs must be registered and `Active`, and neither may be expired. The resulting status is `Released` if no threshold is configured or the amount is below the threshold; otherwise `Pending`.
+**Trigger:** `submit_payment(from_vasp, to_vasp, beneficiary, asset, amount)`. Both VASPs must be registered and `Active`, and neither may be expired. The resulting status is `Released` if no threshold is configured or the amount is below the threshold; otherwise `Pending`. If the payment is auto-released by this call, a `pay_rel` event (see below) is also emitted in the same transaction (#169).
 
 ---
 
@@ -208,34 +208,34 @@ Emitted when an IVMS101 attestation hash is submitted for a pending payment.
 | Field | Type | Description |
 |-------|------|-------------|
 | topic | `(Symbol("att_sub"),)` | |
-| data | `BytesN<32>` | The payment ID that was attested |
+| data | `(BytesN<32>, Address, BytesN<32>, String)` | Tuple of (payment ID, `caller_vasp`, `message_hash`, `ivms_version`) |
 
 **Example:**
 ```
 topic: ["att_sub"]
-data:  0100000000000000000000000000000000000000000000000000000000000000  (payment ID #1, hex)
+data:  (0100000000000000000000000000000000000000000000000000000000000000, GBTO..., <32-byte hash>, "1.0")
 ```
 
-**Trigger:** `submit_attestation(caller_vasp, payment_id, message_hash, ivms_version)`. The caller must be the beneficiary (`to_vasp`) of the payment, the payment must be in `Pending` status, and `message_hash` must not be all-zero bytes.
+**Trigger:** `submit_attestation(caller_vasp, payment_id, message_hash, ivms_version)`. The caller must be the beneficiary (`to_vasp`) of the payment, the payment must be in `Pending` status, and `message_hash` must not be all-zero bytes. The hash and IVMS version are included so an indexer can tell which message was attested without a separate `get_payment` read (#170).
 
 ---
 
 ### `pay_rel`
 
-Emitted when an admin manually releases a payment.
+Emitted when a payment is released, either manually by an admin or automatically by `submit_payment` because the amount was below the configured threshold.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | topic | `(Symbol("pay_rel"),)` | |
-| data | `(BytesN<32>, String)` | Tuple of payment ID and the admin-supplied reason string |
+| data | `(BytesN<32>, Address, i128, String)` | Tuple of (payment ID, releasing caller address, `amount`, reason string) |
 
 **Example:**
 ```
 topic: ["pay_rel"]
-data:  ("0100000000000000...", "compliance review passed")
+data:  ("0100000000000000...", GADMIN..., 50000000000, "compliance review passed")
 ```
 
-**Trigger:** `release_payment(caller, payment_id, reason)` — requires `caller` to be an admin. The payment must not already be `Released`.
+**Trigger:** `release_payment(caller, payment_id, reason)` — requires `caller` to be an admin, and requires both the beneficiary (`to_vasp`) and the originator (`from_vasp`) to still be `Active` and unexpired at release time (#168 — `from_vasp` was not previously checked). The payment must be `Pending` or `Held`. Also emitted by `submit_payment` for an auto-released, below-threshold payment, with `caller` set to `from_vasp` and `reason` set to `"below threshold - auto-released"` (#169), so an indexer watching `pay_rel` for resolution outcomes does not need special-case logic for the auto-release path.
 
 ---
 
@@ -246,15 +246,34 @@ Emitted when an admin rejects a payment.
 | Field | Type | Description |
 |-------|------|-------------|
 | topic | `(Symbol("pay_rej"),)` | |
-| data | `(BytesN<32>, String)` | Tuple of payment ID and the admin-supplied reason string |
+| data | `(BytesN<32>, Address, i128, String)` | Tuple of (payment ID, admin address, `amount`, reason string) |
 
 **Example:**
 ```
 topic: ["pay_rej"]
-data:  ("0100000000000000...", "VASP failed KYC")
+data:  ("0100000000000000...", GADMIN..., 50000000000, "VASP failed KYC")
 ```
 
 **Trigger:** `reject_payment(caller, payment_id, reason)` — requires `caller` to be an admin. The payment must be in `Pending` status (not already `Released` or `Rejected`).
+
+---
+
+### `pay_rec`
+
+Emitted when a sender reclaims a payment whose attestation window has passed without the beneficiary attesting.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| topic | `(Symbol("pay_rec"),)` | |
+| data | `(BytesN<32>, Address, i128)` | Tuple of (payment ID, `from_vasp`, `amount`) |
+
+**Example:**
+```
+topic: ["pay_rec"]
+data:  ("0100000000000000...", GAFROM..., 50000000000)
+```
+
+**Trigger:** `reclaim_payment(from_vasp, payment_id)` — requires `from_vasp` to be the payment's original sender, the payment to be `Pending`, and the attestation deadline (`created_at + PAYMENT_WINDOW_SECS`) to have passed. The payment's `resolution_reason` is set to `"deadline passed"` (#167), matching the reason-string convention `release_payment`/`reject_payment` already use.
 
 ---
 
@@ -292,9 +311,16 @@ The contract exposes typed errors via `ComplyError` (returned by fallible functi
 | `"from_vasp not active"` | `submit_attestation` | `from_vasp` status is not `Active` |
 | `"only beneficiary vasp can attest"` | `submit_attestation` | `caller_vasp != payment.to_vasp` |
 | `"message_hash cannot be empty"` | `submit_attestation` | `message_hash` is 32 zero bytes |
-| `"payment already released"` | `release_payment` | Payment status is already `Released` |
+| `"payment cannot be released"` | `release_payment` | Payment status is not `Pending` or `Held` |
+| `"to_vasp not active"` | `release_payment` | Beneficiary VASP status is not `Active` |
+| `"to_vasp registration expired"` | `release_payment` | Current ledger timestamp ≥ beneficiary VASP's `expires_at` |
+| `"from_vasp not active"` | `release_payment` | Originating VASP status is not `Active` (#168) |
+| `"from_vasp registration expired"` | `release_payment` | Current ledger timestamp ≥ originating VASP's `expires_at` (#168) |
 | `"payment already rejected"` | `reject_payment` | Payment status is already `Rejected` |
 | `"cannot reject released payment"` | `reject_payment` | Payment status is `Released` |
+| `"only the sender can reclaim"` | `reclaim_payment` | Caller is not the payment's `from_vasp` |
+| `"payment not pending"` | `reclaim_payment` | Payment status is not `Pending` |
+| `"payment deadline has not passed"` | `reclaim_payment` | Current ledger timestamp ≤ `created_at + PAYMENT_WINDOW_SECS` |
 | `"unauthorized: not an admin"` | any admin-gated function | `caller` is not in the admin list |
 
 ---
