@@ -116,7 +116,7 @@ if command -v docker &> /dev/null; then
     echo "🐳 Build image $IMAGE not found locally, building it..."
     run docker build -t "$IMAGE" .
   fi
-  run docker run --rm -v "$(pwd)":/workspace "$IMAGE"
+  run docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)":/workspace "$IMAGE"
 elif command -v cargo &> /dev/null; then
   run cargo build --release --target wasm32v1-none
 else
