@@ -15,3 +15,10 @@ Thumbs.db
 
 # Soroban
 .soroban/
+
+# Test snapshots (generated artefacts, not source)
+**/__snapshots__/
+*.snap
+
+# Reproducible-build staging directories
+target-repro-*/
