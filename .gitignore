@@ -15,3 +15,11 @@ Thumbs.db
 
 # Soroban
 .soroban/
+
+# Test snapshots
+**/__snapshots__/
+*.snap
+
+# Reproducible build artifacts
+wasm-sha256.txt
+target-repro-*/
