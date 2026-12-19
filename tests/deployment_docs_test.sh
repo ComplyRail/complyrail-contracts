@@ -20,6 +20,12 @@ case "${1:-}" in
       exit 1
     fi
     ;;
+  283)
+    if grep -Eq 'SOROBAN_ACCOUNT_ID' "$DEPLOYMENT_DOC"; then
+      echo "DEPLOYMENT.md must not document the unused SOROBAN_ACCOUNT_ID variable" >&2
+      exit 1
+    fi
+    ;;
   *)
     echo "Usage: $0 {281|282|283|284}" >&2
     exit 2
