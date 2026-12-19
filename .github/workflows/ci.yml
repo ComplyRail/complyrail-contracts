@@ -296,8 +296,8 @@ jobs:
         run: |
           stellar network start local
           stellar keys generate deployer --network local --fund
-          stellar keys generate caller --network local --fund
           stellar keys generate vasp --network local --fund
+          stellar keys generate vasp2 --network local --fund
           stellar keys generate beneficiary --network local --fund
       - name: Build the wasm32v1-none artifact
         run: |
@@ -322,16 +322,49 @@ jobs:
             exit 1
           fi
           echo "CONTRACT_ID=$CONTRACT_ID" >> "$GITHUB_ENV"
-      - name: Resolve addresses and public key
+      - name: Resolve addresses and public keys
         run: |
-          CALLER_ADDRESS=$(stellar keys address caller)
+          set -euo pipefail
+          ADMIN_ADDRESS=$(stellar keys address deployer)
           VASP_ADDRESS=$(stellar keys address vasp)
+          VASP2_ADDRESS=$(stellar keys address vasp2)
           BENEFICIARY_ADDRESS=$(stellar keys address beneficiary)
-          PUBLIC_KEY=$(stellar keys show vasp --show-secret | head -n 1)
-          echo "CALLER_ADDRESS=$CALLER_ADDRESS" >> "$GITHUB_ENV"
+
+          # Derive the ed25519 public key from each account strkey's base32
+          # body (version byte + 32 raw key bytes). The secret key is never
+          # printed or referenced anywhere in this workflow.
+          derive_public_key() {
+            python3 -c "import base64,sys; body=sys.argv[1][1:]; raw=base64.b32decode(body + '=' * (-len(body) % 8)); print(raw[1:33].hex())" "$1"
+          }
+
+          for STRKEY in "$ADMIN_ADDRESS" "$VASP_ADDRESS" "$VASP2_ADDRESS" "$BENEFICIARY_ADDRESS"; do
+            if ! printf '%s' "$STRKEY" | grep -Eq '^G[A-Z2-7]{55}$'; then
+              echo "::error::Unexpected account strkey: $STRKEY"
+              exit 1
+            fi
+          done
+
+          PUBLIC_KEY="$(derive_public_key "$VASP_ADDRESS")"
+          PUBLIC_KEY2="$(derive_public_key "$VASP2_ADDRESS")"
+
+          for KEY in "$PUBLIC_KEY" "$PUBLIC_KEY2"; do
+            if ! printf '%s' "$KEY" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::Derived public key is not 64 lowercase hex chars: $KEY"
+              exit 1
+            fi
+            if printf '%s' "$KEY" | grep -Eq '^0{64}$'; then
+              echo "::error::Derived public key is all zeros: $KEY"
+              exit 1
+            fi
+          done
+
+          echo "CALLER_ADDRESS=$ADMIN_ADDRESS" >> "$GITHUB_ENV"
+          echo "ADMIN_ADDRESS=$ADMIN_ADDRESS" >> "$GITHUB_ENV"
           echo "VASP_ADDRESS=$VASP_ADDRESS" >> "$GITHUB_ENV"
+          echo "VASP2_ADDRESS=$VASP2_ADDRESS" >> "$GITHUB_ENV"
           echo "BENEFICIARY_ADDRESS=$BENEFICIARY_ADDRESS" >> "$GITHUB_ENV"
           echo "PUBLIC_KEY=$PUBLIC_KEY" >> "$GITHUB_ENV"
+          echo "PUBLIC_KEY2=$PUBLIC_KEY2" >> "$GITHUB_ENV"
       - name: Smoke test status
         run: |
           set -euo pipefail
