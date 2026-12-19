@@ -37,6 +37,19 @@ const LEDGER_TTL_THRESHOLD: u32 = 100_000;
 /// Extend a record to this many ledgers from now (#59).
 const LEDGER_TTL_EXTEND: u32 = 500_000;
 
+/// Maximum IDs held in one page of a VASP's payment index (#187). Each ID is
+/// 32 bytes, so a full page is ~6.4KB of raw payload before Vec/XDR framing
+/// overhead - comfortably inside a single ledger entry regardless of the
+/// exact per-entry size limit on a given network, while still keeping
+/// `index_payment`'s per-write cost (rewriting one page) far below the cost
+/// of rewriting a VASP's entire payment history on every payment.
+const PIDX_PAGE_SIZE: u32 = 200;
+
+/// Hard ceiling on `limit` in `get_payments_by_vasp_page`, independent of
+/// `PIDX_PAGE_SIZE` (#188). A caller can still request fewer, but never more,
+/// regardless of how large a `limit` they pass in.
+const MAX_PAGE_LIMIT: u32 = 100;
+
 #[contract]
 pub struct ComplyRailContract;
 
@@ -512,10 +525,23 @@ impl ComplyRailContract {
         String::from_str(&env, VERSION)
     }
 
-    /// Returns the sequential u64 counter embedded in a payment ID.
-    /// Payment IDs are 32-byte values with the counter stored in the first
-    /// 8 bytes as little-endian u64. This helper lets dashboards that index
-    /// payments by u64 derive the numeric ID from the on-chain BytesN<32>.
+    /// Decodes bytes 0-7 of a payment ID as a little-endian `u64`.
+    ///
+    /// Despite this function's original doc comment and `SCHEMA.md`'s
+    /// original wording, the result is NOT a sequential counter. Since the
+    /// `#37` fix, `generate_payment_id` hashes the counter together with the
+    /// ledger timestamp and sequence via SHA-256, so every byte of a payment
+    /// ID - including bytes 0-7 - is hash output, not a raw counter
+    /// zero-padded into 32 bytes. The `u64` returned here is therefore a
+    /// truncated hash value: deterministic and stable for a given ID, but
+    /// not meaningful as a sequential or orderable counter, and two
+    /// unrelated payments can coincidentally decode to nearby values (#189).
+    ///
+    /// This function is kept rather than removed: `SCHEMA.md` documents it
+    /// as part of an agreed cross-repo contract with the `complyrail-app`
+    /// dashboard (issues #121, #124), and nothing in *this* repository can
+    /// confirm whether that external client still calls it. See `SCHEMA.md`
+    /// for the corrected description of what it actually returns.
     pub fn payment_id_to_u64(_env: Env, payment_id: BytesN<32>) -> u64 {
         let arr = payment_id.to_array();
         let mut counter_bytes = [0u8; 8];
@@ -528,29 +554,81 @@ impl ComplyRailContract {
         vasp_address: Address,
         as_sender: bool,
     ) -> soroban_sdk::Vec<BytesN<32>> {
-        // Read the per-VASP index instead of scanning every payment (#62).
-        env.storage()
+        // Read the per-VASP index instead of scanning every payment (#62),
+        // now stored in fixed-size pages instead of one ever-growing Vec
+        // (#187). Same external behavior as before: every ID for this VASP,
+        // in insertion order.
+        let count: u32 = env
+            .storage()
             .persistent()
-            .get(&(symbol_short!("pidx"), vasp_address, as_sender))
-            .unwrap_or_else(|| soroban_sdk::Vec::new(&env))
+            .get(&(symbol_short!("pidxcnt"), vasp_address.clone(), as_sender))
+            .unwrap_or(0);
+
+        let mut all = soroban_sdk::Vec::new(&env);
+        if count == 0 {
+            return all;
+        }
+        let page_count = (count - 1) / PIDX_PAGE_SIZE + 1;
+        for page_num in 0..page_count {
+            let page_key = (symbol_short!("pidxpg"), vasp_address.clone(), as_sender, page_num);
+            if let Some(page) = env.storage().persistent().get::<_, soroban_sdk::Vec<BytesN<32>>>(&page_key) {
+                for id in page.iter() {
+                    all.push_back(id);
+                }
+            }
+        }
+        all
     }
 
-    /// One page of `get_payments_by_vasp`, starting at `start` and holding at most
-    /// `limit` IDs (#63). Callers walk the index with increasing `start`.
+    /// One page of `get_payments_by_vasp`, starting at `start` and holding at
+    /// most `limit` IDs, clamped to `MAX_PAGE_LIMIT` regardless of what the
+    /// caller asks for (#63, #188). Reads only the underlying index pages the
+    /// requested range actually spans (#187), not the whole index. Returns
+    /// the page alongside `Some(next_start)` to pass as `start` for the next
+    /// call, or `None` once there is nothing left to page through.
     pub fn get_payments_by_vasp_page(
         env: Env,
         vasp_address: Address,
         as_sender: bool,
         start: u32,
         limit: u32,
-    ) -> soroban_sdk::Vec<BytesN<32>> {
-        let ids = Self::get_payments_by_vasp(env.clone(), vasp_address, as_sender);
-        let mut page = soroban_sdk::Vec::new(&env);
-        let end = start.saturating_add(limit).min(ids.len());
-        for i in start..end {
-            page.push_back(ids.get(i).unwrap());
+    ) -> (soroban_sdk::Vec<BytesN<32>>, Option<u32>) {
+        let limit = limit.min(MAX_PAGE_LIMIT);
+        let count: u32 = env
+            .storage()
+            .persistent()
+            .get(&(symbol_short!("pidxcnt"), vasp_address.clone(), as_sender))
+            .unwrap_or(0);
+
+        let mut result = soroban_sdk::Vec::new(&env);
+        if limit == 0 || start >= count {
+            let next = if start < count { Some(start) } else { None };
+            return (result, next);
         }
-        page
+
+        let end = start.saturating_add(limit).min(count);
+        let first_page = start / PIDX_PAGE_SIZE;
+        let last_page = (end - 1) / PIDX_PAGE_SIZE;
+
+        for page_num in first_page..=last_page {
+            let page_key = (symbol_short!("pidxpg"), vasp_address.clone(), as_sender, page_num);
+            let page: soroban_sdk::Vec<BytesN<32>> = env
+                .storage()
+                .persistent()
+                .get(&page_key)
+                .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
+
+            let page_start_global = page_num * PIDX_PAGE_SIZE;
+            for local_idx in 0..page.len() {
+                let global_idx = page_start_global + local_idx;
+                if global_idx >= start && global_idx < end {
+                    result.push_back(page.get(local_idx).unwrap());
+                }
+            }
+        }
+
+        let next_cursor = if end < count { Some(end) } else { None };
+        (result, next_cursor)
     }
 
     pub fn submit_attestation(
@@ -735,15 +813,29 @@ impl ComplyRailContract {
     }
 
     /// Add a payment to a VASP's sender or receiver index (#62).
+    ///
+    /// Stored as fixed-size pages plus a count (#187), instead of one Vec
+    /// that is read and rewritten in full on every payment: this only reads
+    /// and rewrites the current (last) page, so the write cost stays flat
+    /// instead of growing with the VASP's whole payment history.
     fn index_payment(env: &Env, vasp: &Address, as_sender: bool, payment_id: &BytesN<32>) {
-        let key = (symbol_short!("pidx"), vasp.clone(), as_sender);
-        let mut ids: soroban_sdk::Vec<BytesN<32>> = env.storage()
+        let count_key = (symbol_short!("pidxcnt"), vasp.clone(), as_sender);
+        let count: u32 = env.storage().persistent().get(&count_key).unwrap_or(0);
+
+        let page_num = count / PIDX_PAGE_SIZE;
+        let page_key = (symbol_short!("pidxpg"), vasp.clone(), as_sender, page_num);
+        let mut page: soroban_sdk::Vec<BytesN<32>> = env
+            .storage()
             .persistent()
-            .get(&key)
+            .get(&page_key)
             .unwrap_or_else(|| soroban_sdk::Vec::new(env));
-        ids.push_back(payment_id.clone());
-        env.storage().persistent().set(&key, &ids);
-        env.storage().persistent().extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        page.push_back(payment_id.clone());
+        env.storage().persistent().set(&page_key, &page);
+        env.storage().persistent().extend_ttl(&page_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+
+        let new_count = count + 1;
+        env.storage().persistent().set(&count_key, &new_count);
+        env.storage().persistent().extend_ttl(&count_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
     }
 
     fn generate_payment_id(env: &Env) -> BytesN<32> {
