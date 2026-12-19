@@ -763,3 +763,135 @@ fn test_get_approval_threshold_returns_stored_value() {
     assert_eq!(client.get_approval_threshold(), 2);
 }
 
+// ---------------------------------------------------------------------------
+// #179: register_vasp no longer scans for a duplicate it cannot find
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_register_vasp_rejects_duplicate_and_index_unchanged() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+    assert_eq!(client.list_vasps().len(), 1);
+
+    let result = client.try_register_vasp(
+        &admin,
+        &vasp,
+        &String::from_str(&env, "Duplicate VASP"),
+        &String::from_str(&env, "US"),
+        &BytesN::from_array(&env, &[2u8; 32]),
+        &None,
+    );
+    assert!(result.is_err(), "the has-assert alone must still reject a duplicate registration");
+    // The redundant scan is gone, so this also confirms the index was never double-appended.
+    assert_eq!(client.list_vasps().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// #182: proposal ids start at 1, so 0 never collides with the immediate-execution sentinel
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_first_proposal_id_is_one() {
+    let (env, client, admin) = setup();
+    add_second_admin(&env, &client, &admin);
+    client.set_approval_threshold(&admin, &2);
+
+    let proposal_id = client.set_registry_frozen(&admin, &true);
+    assert_eq!(
+        proposal_id, 1,
+        "the first real proposal must have id 1, not 0, since 0 means \"executed immediately\""
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #181: propose_action executes immediately when the proposer alone meets the threshold
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_propose_action_executes_immediately_with_single_admin() {
+    let (_env, client, admin) = setup();
+    // Default threshold is 1 (single-admin deployment).
+    let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+    assert_eq!(
+        proposal_id, 0,
+        "immediate execution must return 0, same as set_registry_frozen/set_approval_threshold"
+    );
+    assert!(
+        client.is_registry_frozen(),
+        "the freeze must take effect immediately, not sit as a proposal only the proposer can ever vote on"
+    );
+}
+
+#[test]
+fn test_propose_action_set_threshold_executes_immediately_with_single_admin() {
+    let (_env, client, admin) = setup();
+    let proposal_id = client.propose_action(&admin, &ProposalKind::SetApprovalThreshold(3));
+    assert_eq!(proposal_id, 0);
+    assert_eq!(client.get_approval_threshold(), 3);
+}
+
+#[test]
+fn test_propose_action_still_creates_proposal_above_threshold_one() {
+    let (env, client, admin) = setup();
+    let admin2 = add_second_admin(&env, &client, &admin);
+    client.set_approval_threshold(&admin, &2);
+
+    let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+    assert!(!client.is_registry_frozen(), "must not execute on the proposer's approval alone when threshold is 2");
+
+    client.approve_action(&admin2, &proposal_id);
+    assert!(client.is_registry_frozen());
+}
+
+// ---------------------------------------------------------------------------
+// #180: jurisdiction codes are validated the same way everywhere they are written
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_register_vasp_rejects_malformed_jurisdiction() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    let result = client.try_register_vasp(
+        &admin,
+        &vasp,
+        &String::from_str(&env, "Test VASP"),
+        &String::from_str(&env, "usa"),
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &None,
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_threshold_rejects_malformed_jurisdiction() {
+    let (env, client, admin) = setup();
+    let asset = Address::generate(&env);
+
+    let result = client.try_set_threshold(&admin, &asset, &String::from_str(&env, ""), &THRESHOLD);
+    assert!(result.is_err());
+
+    let result = client.try_set_threshold(&admin, &asset, &String::from_str(&env, "usa"), &THRESHOLD);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_threshold_still_accepts_wildcard_jurisdiction() {
+    let (env, client, admin) = setup();
+    let asset = Address::generate(&env);
+    let wildcard = String::from_str(&env, "*");
+
+    client.set_threshold(&admin, &asset, &wildcard, &THRESHOLD);
+    assert_eq!(client.get_threshold(&asset, &wildcard), Some(THRESHOLD));
+}
+
+#[test]
+fn test_remove_threshold_rejects_malformed_jurisdiction() {
+    let (env, client, admin) = setup();
+    let asset = Address::generate(&env);
+
+    let result = client.try_remove_threshold(&admin, &asset, &String::from_str(&env, "usa"));
+    assert!(result.is_err());
+}
+

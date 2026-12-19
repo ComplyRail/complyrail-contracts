@@ -143,10 +143,23 @@ impl ComplyRailContract {
     /// Open a governance proposal. Any admin can call this; the caller
     /// automatically counts as the first approval.
     ///
-    /// Returns the numeric proposal ID.
+    /// When `min_appr == 1` the proposer's own approval already meets the
+    /// threshold, so the action executes immediately instead of being left as
+    /// a proposal the proposer can never push over the line themselves
+    /// (`approve_action` would reject their own second vote as already
+    /// approved) (#181). This matches how `set_registry_frozen` and
+    /// `set_approval_threshold` already behave at threshold 1. Returns `0`
+    /// in that case, same as those two entry points; otherwise returns the
+    /// numeric proposal ID (starting at 1, see #182).
     pub fn propose_action(env: Env, caller: Address, kind: ProposalKind) -> u32 {
         caller.require_auth();
         Self::require_admin(&env, &caller);
+
+        let min_appr = Self::get_min_approvals(&env);
+        if min_appr <= 1 {
+            Self::execute_proposal(&env, &kind);
+            return 0;
+        }
 
         Self::create_proposal(&env, caller, kind)
     }
@@ -228,6 +241,8 @@ impl ComplyRailContract {
         // An all-zero key cannot be a real public key (#12).
         assert!(public_key.to_array() != [0u8; 32], "public key must not be all zeros");
 
+        Self::validate_jurisdiction(&env, &jurisdiction, false);
+
         // Re-registering an existing VASP would overwrite its status and expiry (#73).
         assert!(!env.storage().persistent().has(&vasp), "vasp already registered");
         assert!(!Self::is_admin(&env, &vasp), "an admin cannot be registered as a vasp");
@@ -254,20 +269,15 @@ impl ComplyRailContract {
         env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         // Keep an enumerable index of registered VASPs (#41).
+        // No duplicate scan here: the `has` assert above already guarantees `vasp`
+        // is not yet registered, and persistent storage and this index are always
+        // written together in this function, so a scan can never find a match (#179).
         let mut vasps: soroban_sdk::Vec<Address> = env.storage()
             .instance()
             .get(&symbol_short!("vasps"))
             .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
-        let mut known = false;
-        for existing in vasps.iter() {
-            if existing == vasp {
-                known = true;
-            }
-        }
-        if !known {
-            vasps.push_back(vasp.clone());
-            env.storage().instance().set(&symbol_short!("vasps"), &vasps);
-        }
+        vasps.push_back(vasp.clone());
+        env.storage().instance().set(&symbol_short!("vasps"), &vasps);
 
         env.events().publish((symbol_short!("vasp_reg"),), (vasp.clone(), caller));
     }
@@ -381,6 +391,7 @@ impl ComplyRailContract {
         Self::require_admin(&env, &caller);
 
         assert!(amount >= 0, "threshold must not be negative");
+        Self::validate_jurisdiction(&env, &jurisdiction, true);
 
         // One storage entry per rule, so setting one rule does not rewrite the rest (#55).
         env.storage().instance().set(&(symbol_short!("thr"), asset.clone(), jurisdiction.clone()), &amount);
@@ -401,6 +412,7 @@ impl ComplyRailContract {
     pub fn remove_threshold(env: Env, caller: Address, asset: Address, jurisdiction: String) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
+        Self::validate_jurisdiction(&env, &jurisdiction, true);
 
         let key = (symbol_short!("thr"), asset.clone(), jurisdiction.clone());
         assert!(env.storage().instance().has(&key), "threshold not found");
@@ -768,6 +780,27 @@ fn jurisdiction_from_vasp(vasp: &VaspEntry) -> String {
 }
 
 impl ComplyRailContract {
+    /// Reject anything that is not a 2-letter uppercase ISO 3166-1 alpha-2
+    /// code, so a rule set for e.g. "usa" or "" can never silently fail to
+    /// match a VASP's real jurisdiction (#180). `set_threshold` and
+    /// `remove_threshold` also accept the "*" wildcard (#52); `register_vasp`
+    /// does not, since a VASP's own jurisdiction is never a wildcard.
+    fn validate_jurisdiction(env: &Env, jurisdiction: &String, allow_wildcard: bool) {
+        if allow_wildcard && jurisdiction == &String::from_str(env, "*") {
+            return;
+        }
+        assert!(
+            jurisdiction.len() == 2,
+            "jurisdiction must be a 2-letter ISO 3166-1 alpha-2 code (e.g. \"US\")"
+        );
+        let mut bytes = [0u8; 2];
+        jurisdiction.copy_into_slice(&mut bytes);
+        assert!(
+            bytes.iter().all(|b| b.is_ascii_uppercase()),
+            "jurisdiction must be a 2-letter ISO 3166-1 alpha-2 code (e.g. \"US\")"
+        );
+    }
+
     fn is_admin(env: &Env, caller: &Address) -> bool {
         // A keyed lookup instead of a scan of the admin list (#68).
         env.storage()
@@ -791,15 +824,18 @@ impl ComplyRailContract {
     /// Allocate a new proposal, record the proposer as the first approver, and
     /// return the proposal ID.
     fn create_proposal(env: &Env, proposer: Address, kind: ProposalKind) -> u32 {
-        let id: u32 = env
+        // Ids start at 1, so 0 is never a real proposal id and stays unambiguous
+        // as the "executed immediately" sentinel returned by the direct-call
+        // entry points and by propose_action when the threshold is 1 (#182).
+        let counter: u32 = env
             .storage()
             .instance()
             .get(&symbol_short!("prop_ctr"))
             .unwrap_or(0u32);
-        let next_id = id + 1;
+        let id = counter + 1;
         env.storage()
             .instance()
-            .set(&symbol_short!("prop_ctr"), &next_id);
+            .set(&symbol_short!("prop_ctr"), &id);
 
         let mut approvals = soroban_sdk::Vec::new(env);
         approvals.push_back(proposer.clone());
