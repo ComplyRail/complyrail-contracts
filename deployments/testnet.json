@@ -2,6 +2,8 @@
   "network": "testnet",
   "contractId": "",
   "admin": "",
-  "wasmHash": "",
-  "commit": ""
+  "localWasmHash": "",
+  "onChainWasmHash": "",
+  "commit": "",
+  "deployedAt": ""
 }

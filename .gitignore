@@ -15,3 +15,17 @@ Thumbs.db
 
 # Soroban
 .soroban/
+
+# Test snapshots and temporary artefacts
+*.snap
+*.snap.new
+__snapshots__/
+/tmp/
+
+# Reproducible-build staging directories (created by CI)
+target-repro-1/
+target-repro-2/
+
+# On-chain WASM fetched during deploy verification
+complyrail_onchain.wasm
+wasm-sha256.txt
