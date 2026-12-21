@@ -7,6 +7,7 @@ set -e
 DRY_RUN=false
 ASSUME_YES=false
 MAINNET_FLAG=false
+FORCE=false
 POSITIONAL=()
 
 for arg in "$@"; do
@@ -20,6 +21,9 @@ for arg in "$@"; do
     --mainnet)
       MAINNET_FLAG=true
       ;;
+    --force)
+      FORCE=true
+      ;;
     *)
       POSITIONAL+=("$arg")
       ;;
@@ -32,7 +36,7 @@ ACCOUNT="${POSITIONAL[1]:-alice}"
 # Fail closed: only testnet or public are accepted
 if [ "$NETWORK" != "testnet" ] && [ "$NETWORK" != "public" ]; then
   echo "❌ Error: Unknown network '$NETWORK'."
-  echo "Usage: ./deploy.sh [testnet|public] [account_name] [--mainnet] [--dry-run] [--yes]"
+  echo "Usage: ./deploy.sh [testnet|public] [account_name] [--mainnet] [--dry-run] [--yes] [--force]"
   exit 1
 fi
 
@@ -51,6 +55,17 @@ if [ "$DRY_RUN" = false ]; then
   fi
   echo "🔧 Stellar CLI: $(stellar --version)"
   echo ""
+fi
+
+# Refuse to deploy from a dirty working tree (#214).
+# A dirty tree means the recorded commit does not match what was actually built.
+if [ "$DRY_RUN" = false ]; then
+  if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "❌ Error: working tree has uncommitted changes."
+    echo "   The recorded commit would not match the built WASM."
+    echo "   Commit or stash your changes before deploying."
+    exit 1
+  fi
 fi
 
 # Echo a command instead of running it when in dry-run mode.
@@ -190,7 +205,7 @@ echo "✅ Contract initialized"
 echo ""
 
 if [ "$DRY_RUN" = false ]; then
-  # Verify the admin was set
+  # Verify the admin was set, and that the deployer is in the admin list (#212).
   echo "🔍 Verifying admin..."
   ADMINS=$(stellar contract invoke \
     --id "$CONTRACT_ID" \
@@ -203,15 +218,61 @@ if [ "$DRY_RUN" = false ]; then
     exit 1
   fi
 
+  # Confirm the deployer's address is actually in the returned admin list.
+  if ! echo "$ADMINS" | grep -qF "$ADMIN_ADDR"; then
+    echo "❌ Error: deployer address $ADMIN_ADDR is not in the on-chain admin list."
+    echo "   Returned admins: $ADMINS"
+    exit 1
+  fi
+
   echo "✅ Admins: $ADMINS"
   echo ""
 
-  # Record deployment details so the contract ID is not lost
+  # Fetch the on-chain WASM and compare its hash with the local artifact (#213).
+  echo "🔍 Verifying on-chain WASM hash..."
+  LOCAL_WASM_HASH=$(sha256sum "$WASM_FILE" | cut -d' ' -f1)
+  ONCHAIN_WASM=$(stellar contract fetch \
+    --id "$CONTRACT_ID" \
+    --network "$NETWORK" \
+    --out /tmp/complyrail_onchain.wasm 2>/dev/null && echo "ok" || echo "")
+
+  if [ -n "$ONCHAIN_WASM" ] && [ -f /tmp/complyrail_onchain.wasm ]; then
+    ONCHAIN_WASM_HASH=$(sha256sum /tmp/complyrail_onchain.wasm | cut -d' ' -f1)
+    rm -f /tmp/complyrail_onchain.wasm
+    if [ "$LOCAL_WASM_HASH" != "$ONCHAIN_WASM_HASH" ]; then
+      echo "❌ Error: on-chain WASM hash does not match the local artifact."
+      echo "   Local  hash: $LOCAL_WASM_HASH"
+      echo "   On-chain hash: $ONCHAIN_WASM_HASH"
+      exit 1
+    fi
+    echo "✅ On-chain WASM matches local artifact (sha256: $ONCHAIN_WASM_HASH)"
+  else
+    echo "⚠️  Could not fetch on-chain WASM for comparison; recording local hash only."
+    ONCHAIN_WASM_HASH="<unavailable>"
+  fi
+  echo ""
+
+  # Refuse to overwrite an existing deployment record that has a contract ID (#211).
+  # Pass --force to overwrite intentionally.
   echo "💾 Recording deployment..."
   DEPLOYMENTS_DIR="deployments"
   mkdir -p "$DEPLOYMENTS_DIR"
   DEPLOYMENT_FILE="$DEPLOYMENTS_DIR/$NETWORK.json"
-  WASM_HASH=$(sha256sum "$WASM_FILE" | cut -d' ' -f1)
+
+  if [ -f "$DEPLOYMENT_FILE" ]; then
+    EXISTING_ID=$(python3 -c "import json,sys; d=json.load(open('$DEPLOYMENT_FILE')); print(d.get('contractId',''))" 2>/dev/null || \
+                  grep -oE '"contractId"\s*:\s*"[^"]+"' "$DEPLOYMENT_FILE" | grep -oE '"[^"]+"\s*$' | tr -d '" ' || true)
+    if [ -n "$EXISTING_ID" ] && [ "$EXISTING_ID" != "" ]; then
+      if [ "$FORCE" != true ]; then
+        echo "❌ Error: $DEPLOYMENT_FILE already records contract ID $EXISTING_ID."
+        echo "   Pass --force to overwrite, or delete the file manually."
+        exit 1
+      else
+        echo "⚠️  --force passed: overwriting existing deployment record for $EXISTING_ID."
+      fi
+    fi
+  fi
+
   GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
   DEPLOYED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
@@ -220,7 +281,8 @@ if [ "$DRY_RUN" = false ]; then
   "network": "$NETWORK",
   "contractId": "$CONTRACT_ID",
   "admin": "$ADMIN_ADDR",
-  "wasmHash": "$WASM_HASH",
+  "localWasmHash": "$LOCAL_WASM_HASH",
+  "onChainWasmHash": "$ONCHAIN_WASM_HASH",
   "commit": "$GIT_COMMIT",
   "deployedAt": "$DEPLOYED_AT"
 }

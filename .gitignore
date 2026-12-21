@@ -103,3 +103,17 @@ fuzz/artifacts/
 # Test snapshots (generated artefacts, not source)
 
 # Reproducible-build staging directories
+
+
+
+
+
+# Test snapshots and temporary artefacts
+/tmp/
+
+# Reproducible-build staging directories (created by CI)
+target-repro-1/
+target-repro-2/
+
+# On-chain WASM fetched during deploy verification
+complyrail_onchain.wasm
