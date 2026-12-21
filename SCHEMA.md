@@ -6,16 +6,14 @@ This document describes the on-chain data types, payment identifier format, and 
 
 ## Payment Identifier Format
 
-**Agreed format: `BytesN<32>` with the sequential `u64` counter in bytes 0–7 (little-endian), bytes 8–31 zero-padded.**
-
-This bridges the two historic representations:
+**Actual format (corrected, #189): `BytesN<32>` is the SHA-256 digest of the internal counter, the ledger timestamp, and the ledger sequence (see `generate_payment_id`, fixed by `#37` so IDs are not guessable/sequential). It is NOT a sequential `u64` counter zero-padded into 32 bytes — that description below was never accurate for the hashed ID format `#37` introduced, and has been corrected here rather than left to mislead a reader.**
 
 | Repository | Historic format | On-chain now |
 |---|---|---|
 | complyrail-contracts | `BytesN<32>` | `BytesN<32>` (unchanged) |
-| complyrail-app | `u64` | Extract via `payment_id_to_u64` |
+| complyrail-app | `u64` | See "Extracting a u64" below — not a real counter |
 
-### Extracting the u64 from a BytesN<32>
+### Extracting a u64 from a BytesN<32> (legacy compatibility only)
 
 The contract exposes a view function:
 
@@ -23,15 +21,13 @@ The contract exposes a view function:
 payment_id_to_u64(payment_id: BytesN<32>) -> u64
 ```
 
-This reads bytes 0–7 as a little-endian `u64`. The result is the sequential counter value and is unique for the lifetime of the contract (until `u64::MAX` payments, which is not reachable in practice).
+This reads bytes 0–7 as a little-endian `u64`. **This is not the sequential counter value** — since `#37`, payment IDs are SHA-256 hash output, so this decodes truncated hash bytes, not a real counter. The result is deterministic for a given ID (useful as a stable, if non-meaningful, numeric handle) but is not ordered, not guaranteed unique in the way a real counter would be, and cannot be used to infer submission order or payment count.
 
-Indexers and dashboards that previously used bare `u64` IDs should:
-1. Store the full `BytesN<32>` as the canonical identifier.
-2. Call `payment_id_to_u64` or decode bytes 0–7 locally to obtain the numeric ID for display or legacy lookups.
+This function is kept for `complyrail-app` dashboard compatibility (see below) even though its name and original description overstated what it returns (#189). New integrations should use the full `BytesN<32>` as the canonical identifier and should not rely on `payment_id_to_u64`'s output meaning anything beyond "a stable truncated-hash value for this ID."
 
 ### Migration for existing payments
 
-Payments submitted before this format was documented already follow it: `generate_payment_id` has always written the counter into bytes 0–7 of a 32-byte array. No on-chain migration is needed. Off-chain indexes that stored only the `u64` counter can reconstruct the full `BytesN<32>` by zero-padding to 32 bytes with the counter in little-endian at offset 0.
+No on-chain migration is needed or possible: payment IDs were never a raw counter in bytes 0–7 to begin with (that was a documentation error, not a real prior format) — they have been SHA-256 hash output since `#37`. Off-chain indexes should store the full `BytesN<32>` as the canonical identifier rather than attempting to reconstruct or rely on any numeric ordering from `payment_id_to_u64`'s output.
 
 ---
 
@@ -41,7 +37,7 @@ This contract and complyrail-app previously diverged on several points. The tabl
 
 | Dimension | complyrail-contracts (this repo) | complyrail-app | Resolved |
 |---|---|---|---|
-| Payment ID type | `BytesN<32>` | `u64` | Use `BytesN<32>` on-chain; `payment_id_to_u64` for dashboard compatibility |
+| Payment ID type | `BytesN<32>` (SHA-256 hash, #37) | `u64` | Use `BytesN<32>` on-chain; `payment_id_to_u64` kept only for legacy dashboard compatibility, does not return a real counter (#189) |
 | Payment status values | `Pending / Released / Held / Rejected / Reclaimed` | `Pending / Released / Held / Rejected` | `Reclaimed` added in v2.0.0 (#166); dashboard must be updated to match |
 | Threshold logic | fail-closed: amount ≥ threshold → `Pending` | fail-closed | Aligned |
 | Attestation side | Beneficiary VASP (`to_vasp`) | Originator-side in older draft | This contract uses beneficiary-side; dashboard must be updated to match |
@@ -56,7 +52,7 @@ This contract and complyrail-app previously diverged on several points. The tabl
 
 ```
 PaymentRecord {
-    id:               BytesN<32>       -- canonical payment ID (u64 counter in bytes 0-7, LE)
+    id:               BytesN<32>       -- canonical payment ID (SHA-256 hash, #37; NOT a counter - see "Payment Identifier Format" above)
     from_vasp:        Address
     to_vasp:          Address
     beneficiary:      Address

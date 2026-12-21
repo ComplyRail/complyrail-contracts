@@ -26,7 +26,7 @@ Threshold jurisdiction: the threshold is looked up by the **beneficiary (receivi
 - **No fund escrow** — The contract records payment intent and compliance state; it does not hold or move tokens. Actual fund movement must be implemented by the caller.
 - **Admin list, not full multi-sig** — `add_admin` maintains a list of authorised addresses. Sensitive governance operations (registry freeze/unfreeze and approval-threshold changes) go through a proposal-and-approval flow governed by `min_appr`. Routine per-payment operations (release, reject, register VASP, set threshold) still require only a single admin.
 - **Partial event coverage** — Not every field change emits a dedicated event. The `update_vasp_status` and `set_threshold` calls emit topic-only events without field-level payloads.
-- **Linear payment scan** — `get_payments_by_vasp` iterates over all payment IDs; it will be slow on large ledgers.
+- **`get_payments_by_vasp` reads the full index** — the per-VASP index is stored in fixed-size pages (#187) so writing a new payment only touches the current page, but reading the complete list still touches every page for that VASP. Use `get_payments_by_vasp_page` (capped at a maximum page size, with a cursor for the next page, #188) to read the index incrementally instead.
 
 ## Deployments
 

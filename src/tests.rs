@@ -1843,3 +1843,418 @@ fn test_set_vasp_expiry_seconds_event_contains_old_and_new_expiry() {
     assert_eq!(evt_new, START + DAY);
 }
 
+// ---------------------------------------------------------------------------
+// Payment index sharding (#187) and page-size/cursor capping (#188)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_payment_index_shards_across_pages_for_thousands_of_payments() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+
+    // PIDX_PAGE_SIZE is 200, so 2500 payments span 13 underlying pages.
+    const TOTAL: u32 = 2_500;
+    let mut expected_ids: std::vec::Vec<BytesN<32>> = std::vec::Vec::new();
+    for _ in 0..TOTAL {
+        let payment_id = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &1);
+        expected_ids.push(payment_id);
+    }
+
+    let all = client.get_payments_by_vasp(&from_vasp, &true);
+    assert_eq!(all.len(), TOTAL);
+    for (i, id) in expected_ids.iter().enumerate() {
+        assert_eq!(all.get(i as u32).unwrap(), *id, "mismatch at index {i}");
+    }
+
+    // Slice a window that crosses the page-0/page-1 boundary at index 200.
+    let (page, next) = client.get_payments_by_vasp_page(&from_vasp, &true, &195, &10);
+    assert_eq!(page.len(), 10);
+    for (offset, id) in page.iter().enumerate() {
+        assert_eq!(id, expected_ids[195 + offset]);
+    }
+    assert_eq!(next, Some(205u32));
+
+    // `to_vasp`'s receiver-side index is independent and unaffected.
+    let received = client.get_payments_by_vasp(&to_vasp, &false);
+    assert_eq!(received.len(), TOTAL);
+}
+
+#[test]
+fn test_get_payments_by_vasp_page_clamps_oversized_limit() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+
+    // 150 payments: more than MAX_PAGE_LIMIT (100), so the cap is the only
+    // thing that can keep the first page's result from containing all 150.
+    for _ in 0..150 {
+        client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &1);
+    }
+
+    let (page, next) = client.get_payments_by_vasp_page(&from_vasp, &true, &0, &100_000u32);
+    assert_eq!(page.len(), 100, "limit must be clamped to MAX_PAGE_LIMIT");
+    assert_eq!(next, Some(100u32));
+}
+
+#[test]
+fn test_get_payments_by_vasp_page_cursor_walks_to_none_and_matches_full_list() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+
+    // 250 payments span two underlying pages (page size 200).
+    for _ in 0..250 {
+        client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &1);
+    }
+
+    let mut walked: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
+    let mut cursor: Option<u32> = Some(0);
+    let mut calls = 0u32;
+    while let Some(start) = cursor {
+        let (page, next) = client.get_payments_by_vasp_page(&from_vasp, &true, &start, &100);
+        for id in page.iter() {
+            walked.push_back(id);
+        }
+        cursor = next;
+        calls += 1;
+        assert!(calls < 100, "cursor never reached None - infinite loop guard");
+    }
+
+    let full = client.get_payments_by_vasp(&from_vasp, &true);
+    assert_eq!(walked.len(), full.len());
+    for i in 0..full.len() {
+        assert_eq!(walked.get(i).unwrap(), full.get(i).unwrap());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// payment_id_to_u64 is a truncated hash, not a counter (#189)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_payment_id_to_u64_decodes_truncated_hash_not_a_counter() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+
+    let id_a = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &1);
+    let id_b = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &1);
+
+    // The function just decodes bytes 0..8 as little-endian - confirm that
+    // directly rather than asserting it is any kind of real counter.
+    let expected_a = {
+        let arr = id_a.to_array();
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&arr[..8]);
+        u64::from_le_bytes(buf)
+    };
+    assert_eq!(client.payment_id_to_u64(&id_a), expected_a);
+
+    // Two consecutively-generated IDs are independent SHA-256 outputs, so
+    // their decoded u64s are not a sequential, 1-apart counter. (This is a
+    // probabilistic check - a false failure here would require two SHA-256
+    // outputs to coincidentally land exactly 1 apart, which is vanishingly
+    // unlikely and would itself be worth investigating.)
+    let decoded_a = client.payment_id_to_u64(&id_a);
+    let decoded_b = client.payment_id_to_u64(&id_b);
+    assert_ne!(decoded_a.wrapping_add(1), decoded_b);
+}
+
+// ---------------------------------------------------------------------------
+// Auth enforcement via mock_auths, not mock_all_auths (#190)
+//
+// Every test below supplies NO mocked authorizations for the call under
+// test, so it only passes if that call's `require_auth()` is never actually
+// reached - exactly the scenario `mock_all_auths()` (used everywhere else in
+// this file) hides. Each precondition is deliberately set up so the call
+// would otherwise succeed, so a future regression that deletes the
+// `require_auth()` call would make these tests fail instead of silently
+// staying green.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_initialize_requires_auth() {
+    let env = Env::default();
+    env.ledger().set_timestamp(START);
+    let contract_id = env.register(ComplyRailContract, ());
+    let client = ComplyRailContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+
+    let result = client.mock_auths(&[]).try_initialize(&admin);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_add_admin_requires_auth() {
+    let (env, client, admin) = setup();
+    let new_admin = Address::generate(&env);
+
+    let result = client.mock_auths(&[]).try_add_admin(&admin, &new_admin);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_registry_frozen_requires_auth() {
+    let (_env, client, admin) = setup();
+
+    let result = client.mock_auths(&[]).try_set_registry_frozen(&admin, &true);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_approval_threshold_requires_auth() {
+    let (_env, client, admin) = setup();
+
+    let result = client.mock_auths(&[]).try_set_approval_threshold(&admin, &2i32);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_propose_action_requires_auth() {
+    let (_env, client, admin) = setup();
+
+    let result = client
+        .mock_auths(&[])
+        .try_propose_action(&admin, &ProposalKind::FreezeRegistry);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_approve_action_requires_auth() {
+    let (env, client, admin) = setup();
+    let admin2 = add_second_admin(&env, &client, &admin);
+    client.set_approval_threshold(&admin, &2);
+    // `admin` is the proposer (already approved); `admin2` has not approved
+    // yet, so approving as `admin2` would otherwise succeed (and execute the
+    // proposal, since 2 approvals meets the threshold of 2).
+    let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+
+    let result = client.mock_auths(&[]).try_approve_action(&admin2, &proposal_id);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_register_vasp_requires_auth() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    let result = client.mock_auths(&[]).try_register_vasp(
+        &admin,
+        &vasp,
+        &String::from_str(&env, "Test VASP"),
+        &String::from_str(&env, "US"),
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &None,
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_renew_vasp_registration_requires_auth() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, Some(30));
+
+    let result = client.mock_auths(&[]).try_renew_vasp_registration(&admin, &vasp, &10);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_vasp_expiry_seconds_requires_auth() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    let result = client
+        .mock_auths(&[])
+        .try_set_vasp_expiry_seconds(&admin, &vasp, &DAY);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_update_vasp_status_requires_auth() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    let result = client
+        .mock_auths(&[])
+        .try_update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_set_threshold_requires_auth() {
+    let (env, client, admin) = setup();
+    let asset = Address::generate(&env);
+    let jurisdiction = String::from_str(&env, "US");
+
+    let result = client
+        .mock_auths(&[])
+        .try_set_threshold(&admin, &asset, &jurisdiction, &THRESHOLD);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_remove_threshold_requires_auth() {
+    let (env, client, admin) = setup();
+    let asset = Address::generate(&env);
+    let jurisdiction = String::from_str(&env, "US");
+    client.set_threshold(&admin, &asset, &jurisdiction, &THRESHOLD);
+
+    let result = client
+        .mock_auths(&[])
+        .try_remove_threshold(&admin, &asset, &jurisdiction);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_submit_payment_requires_auth() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+
+    let result = client
+        .mock_auths(&[])
+        .try_submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &1i128);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_submit_attestation_requires_auth() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let result = client.mock_auths(&[]).try_submit_attestation(
+        &p.to_vasp,
+        &p.payment_id,
+        &BytesN::from_array(&env, &[7u8; 32]),
+        &String::from_str(&env, "1.0"),
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_release_payment_requires_auth() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let result = client
+        .mock_auths(&[])
+        .try_release_payment(&admin, &p.payment_id, &String::from_str(&env, "ok"));
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_reject_payment_requires_auth() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let result = client
+        .mock_auths(&[])
+        .try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, "no"));
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_reclaim_payment_requires_auth() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + DAY);
+
+    let result = client
+        .mock_auths(&[])
+        .try_reclaim_payment(&p.from_vasp, &p.payment_id);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_prune_resolved_payments_requires_auth() {
+    let (env, client, admin) = setup();
+
+    let result = client
+        .mock_auths(&[])
+        .try_prune_resolved_payments(&admin, &soroban_sdk::Vec::new(&env));
+    assert!(result.is_err());
+}
+
+
+// ---------------------------------------------------------------------------
+// Pruning across index page boundaries (#187 paged index, #164 index cleanup)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_prune_across_index_page_boundary_keeps_index_consistent() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    // Below threshold, so each payment is Released straight away and can be pruned.
+    // 205 payments span two index pages (PIDX_PAGE_SIZE is 200).
+    let amount = THRESHOLD / 2;
+    let n: u32 = 205;
+    let mut ids: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
+    for _ in 0..n {
+        ids.push_back(client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &amount));
+    }
+
+    // One id from the first page (position 3) and one from the second (position 200).
+    let mut to_prune: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
+    to_prune.push_back(ids.get(3).unwrap());
+    to_prune.push_back(ids.get(200).unwrap());
+    assert_eq!(client.prune_resolved_payments(&admin, &to_prune), 2);
+
+    let mut expected: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
+    for (i, id) in ids.iter().enumerate() {
+        if i != 3 && i != 200 {
+            expected.push_back(id);
+        }
+    }
+
+    // The full read, both sides, drops the pruned ids and keeps insertion order.
+    assert_eq!(client.get_payments_by_vasp(&from_vasp, &true), expected);
+    assert_eq!(client.get_payments_by_vasp(&to_vasp, &false), expected);
+
+    // The paged read agrees with the full read across the page boundary.
+    let (page, next) = client.get_payments_by_vasp_page(&from_vasp, &true, &0, &100);
+    assert_eq!(page.len(), 100);
+    assert_eq!(page.get(0), expected.get(0));
+    assert_eq!(next, Some(100));
+    let (tail, tail_next) = client.get_payments_by_vasp_page(&from_vasp, &true, &100, &100);
+    assert_eq!(tail.len(), 100);
+    assert_eq!(tail.get(99), expected.get(199));
+    assert_eq!(tail_next, Some(200));
+    let (last, last_next) = client.get_payments_by_vasp_page(&from_vasp, &true, &200, &100);
+    assert_eq!(last.len(), 3);
+    assert_eq!(last.get(0), expected.get(200));
+    assert_eq!(last_next, None);
+}

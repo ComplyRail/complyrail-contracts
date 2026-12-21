@@ -14,6 +14,13 @@ All notable changes to this project are documented here.
 - Scheduled payment-id fuzz workflow (`.github/workflows/fuzz.yml`) that runs the fuzz test nightly and uploads failure artifacts (seed, iteration count, failing iteration).
 - `interact.sh` accepts a `local` network (quickstart standalone RPC/passphrase) and a new `initialize` action, and prints the payment id on submission.
 
+### Changed
+- `index_payment`'s per-VASP payment index is now stored in fixed-size pages plus a count, instead of one Vec that was read and rewritten in full on every payment (#187). `get_payments_by_vasp` keeps its exact prior signature and behavior.
+- **Breaking:** `get_payments_by_vasp_page`'s return type changed from `Vec<BytesN<32>>` to `(Vec<BytesN<32>>, Option<u32>)`, the second element being the cursor to pass as `start` for the next page, or `None` once there is nothing left. `limit` is now clamped to a maximum regardless of what the caller requests (#188).
+
+### Fixed
+- Corrected `SCHEMA.md`'s and `payment_id_to_u64`'s documentation: payment IDs have been a SHA-256 hash since `#37`, not a sequential counter zero-padded into bytes 0–7 as previously (incorrectly) documented. `payment_id_to_u64` is unchanged in behavior and kept for `complyrail-app` dashboard compatibility, but its result is now documented honestly as a truncated hash value, not a real counter (#189).
+
 ## [v0.2.0] — Phase 2
 
 **Commit:** `a776cae`
