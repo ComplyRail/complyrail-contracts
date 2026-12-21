@@ -153,6 +153,15 @@ You can also open a proposal explicitly with `propose_action(caller, ProposalKin
 | `ProposalNotFound` (2) | No proposal exists with the given ID |
 | `AlreadyApproved` (3) | Caller already voted on this proposal |
 | `ProposalAlreadyExecuted` (4) | Proposal has already been executed |
+| `ProposalExpired` (5) | Proposal's approval window has passed; it can no longer be approved |
+
+### Proposal lifetime
+
+Each proposal snapshots the required approval count at creation time, so a later change to the live threshold cannot retroactively raise or lower what an already-open proposal needs (#183). A proposal also expires 7 days after creation; `approve_action` rejects any further approval on it after that with `ProposalExpired` (#184). `propose_action`, `set_registry_frozen`, and `set_approval_threshold` all refuse to open a second proposal of the same kind while one is already open and unexpired (#185) — once a proposal is executed or has expired, it no longer blocks a new one of that kind. Executed proposals are not deleted immediately; they become eligible for removal 30 days after execution, and are cleaned up opportunistically (one at a time) whenever a later proposal is created, since Soroban has no scheduled/cron execution to do this on a timer (#184).
+
+### Registry freeze scope
+
+`set_registry_frozen` only gates `submit_payment` (#186). While frozen, `submit_attestation`, `release_payment`, and `reject_payment` still work normally. This is deliberate: the freeze is an emergency switch meant to stop new payments from entering the pipeline while an issue is investigated, not to stop payments already submitted from being resolved. Blocking attestation or admin release/reject during a freeze would strand in-flight payments — including ones unrelated to whatever triggered the freeze — with no way to resolve them until the freeze is lifted, which is a worse operational outcome than the freeze is meant to prevent. See `SECURITY.md` and `THREAT_MODEL.md` attack #10 for the related reasoning on why admin release/reject exists as an always-available resolution path.
 
 ## License
 

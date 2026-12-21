@@ -2258,3 +2258,144 @@ fn test_prune_across_index_page_boundary_keeps_index_consistent() {
     assert_eq!(last.get(0), expected.get(200));
     assert_eq!(last_next, None);
 }
+
+// ---------------------------------------------------------------------------
+// Proposal threshold snapshot, expiry, and duplicate-kind rejection (#183-185)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_approve_action_uses_threshold_snapshot_not_live_value() {
+    let (env, client, admin) = setup();
+    let admin2 = add_second_admin(&env, &client, &admin);
+    let admin3 = Address::generate(&env);
+    client.add_admin(&admin, &admin3);
+    let _ = admin3;
+
+    client.set_approval_threshold(&admin, &2);
+    let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+
+    // Raise the threshold to 3 while the freeze proposal above is still open.
+    let threshold_change_id = client.set_approval_threshold(&admin, &3);
+    client.approve_action(&admin2, &threshold_change_id);
+    assert_eq!(client.get_approval_threshold(), 3, "live threshold must now be 3");
+
+    // The freeze proposal snapshotted a required count of 2 when it was
+    // created, so a second approval -- not a third -- must still execute it.
+    let executed = client.approve_action(&admin2, &proposal_id);
+    assert!(
+        executed,
+        "proposal must execute at the threshold captured when it was created, not the live one"
+    );
+    assert!(client.is_registry_frozen());
+}
+
+#[test]
+fn test_approve_action_rejects_approval_after_proposal_expires() {
+    let (env, client, admin) = setup();
+    let admin2 = add_second_admin(&env, &client, &admin);
+
+    client.set_approval_threshold(&admin, &2);
+    let proposal_id = client.set_registry_frozen(&admin, &true);
+
+    // Advance past the proposal's 7-day approval window.
+    env.ledger().set_timestamp(START + 8 * DAY);
+
+    let result = client.try_approve_action(&admin2, &proposal_id);
+    assert!(result.is_err(), "approving an expired proposal must fail");
+    assert!(!client.is_registry_frozen());
+}
+
+#[test]
+fn test_executed_proposal_is_removed_after_retention_period() {
+    let (env, client, admin) = setup();
+    let admin2 = add_second_admin(&env, &client, &admin);
+
+    client.set_approval_threshold(&admin, &2);
+    let proposal_id = client.set_registry_frozen(&admin, &true);
+    client.approve_action(&admin2, &proposal_id);
+    assert!(client.is_registry_frozen());
+    assert!(client.get_proposal(&proposal_id).is_some());
+
+    // Advance past the 30-day post-execution retention window.
+    env.ledger().set_timestamp(START + 31 * DAY);
+
+    // Creating a new proposal opportunistically garbage-collects one old
+    // one; with only one proposal so far, this must be it.
+    client.set_registry_frozen(&admin, &false);
+
+    assert!(
+        client.get_proposal(&proposal_id).is_none(),
+        "an executed proposal past its retention window must be removed"
+    );
+}
+
+#[test]
+#[should_panic(expected = "an open proposal of this kind already exists")]
+fn test_propose_action_rejects_duplicate_open_proposal_of_same_kind() {
+    let (env, client, admin) = setup();
+    add_second_admin(&env, &client, &admin);
+
+    client.set_approval_threshold(&admin, &2);
+    client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+
+    // A second freeze proposal while the first is still open must be rejected.
+    client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+}
+
+#[test]
+fn test_propose_action_allows_new_proposal_after_previous_one_expired() {
+    let (env, client, admin) = setup();
+    add_second_admin(&env, &client, &admin);
+
+    client.set_approval_threshold(&admin, &2);
+    client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+
+    // Let the first proposal's approval window pass without it executing.
+    env.ledger().set_timestamp(START + 8 * DAY);
+
+    // An expired-but-not-yet-executed proposal must not block a new one of
+    // the same kind.
+    let new_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+    assert!(client.get_proposal(&new_id).is_some());
+}
+
+// ---------------------------------------------------------------------------
+// Registry freeze scope (#186): attestation and admin resolution still work
+// while frozen, since the freeze only gates new submissions.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_submit_attestation_works_while_registry_frozen() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    client.set_registry_frozen(&admin, &true);
+
+    let message_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let ivms_version = String::from_str(&env, "1.0");
+    client.submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &ivms_version);
+
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+}
+
+#[test]
+fn test_release_payment_works_while_registry_frozen() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    client.set_registry_frozen(&admin, &true);
+
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "manual release"));
+
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+}
+
+#[test]
+fn test_reject_payment_works_while_registry_frozen() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    client.set_registry_frozen(&admin, &true);
+
+    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "manual reject"));
+
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
+}
+
