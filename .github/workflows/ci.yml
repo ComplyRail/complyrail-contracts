@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# Least-privilege default: every job gets read-only repo access unless it
+# declares a wider scope in its own `permissions` block (#205).
+permissions:
+  contents: read
+
 env:
   WASM_TARGET: wasm32v1-none
   WASM_NAME: complyrail_contracts
@@ -274,11 +279,16 @@ jobs:
       - name: Make scripts executable
         run: chmod +x ./deploy.sh ./interact.sh
       - name: Start Stellar quickstart (local network)
+        # Image is pinned to a version tag and manifest digest so the local
+        # network cannot change between runs (#206).
+        # To update: pull stellar/quickstart:<new-tag>, run
+        #   docker inspect --format='{{index .RepoDigests 0}}' stellar/quickstart:<new-tag>
+        # then replace both the tag and the digest below.
         run: |
           set -euo pipefail
           docker run -d --name stellar \
             -p 8000:8000 \
-            stellar/quickstart:latest \
+            stellar/quickstart:v697-b1725.1-latest@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c \
             --local
       - name: Wait for RPC endpoint to become ready
         run: |

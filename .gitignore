@@ -4,6 +4,18 @@ target/
 *.swo
 *~
 
+# Reproducible-build scratch directories produced by CI
+target-repro-*/
+
+# WASM build artefacts
+*.wasm
+wasm-sha256.txt
+
+# Test snapshots (insta / similar frameworks)
+*.snap
+*.snapshot
+snapshots/
+
 # IDE
 .vscode/
 .idea/
