@@ -1226,7 +1226,8 @@ fn test_reclaim_held_payment_after_deadline() {
 
     env.ledger().set_timestamp(START + 8 * DAY);
     client.reclaim_payment(&p.from_vasp, &p.payment_id);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
+    // Reclaim is its own terminal status (#166), not Rejected.
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Reclaimed);
 }
 
 #[test]
