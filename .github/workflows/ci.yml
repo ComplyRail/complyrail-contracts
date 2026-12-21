@@ -29,7 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build WASM
         run: cargo build --locked --release --target wasm32v1-none
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: complyrail_contracts-wasm
           path: target/wasm32v1-none/release/complyrail_contracts.wasm
@@ -124,7 +124,7 @@ jobs:
           echo "WASM_SHA256=$WASM_SHA256" >> "$GITHUB_ENV"
           echo "$HASH_1  ${WASM_NAME}.wasm" > wasm-sha256.txt
       - name: Upload WASM hash for release notes
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wasm-sha256
           path: wasm-sha256.txt

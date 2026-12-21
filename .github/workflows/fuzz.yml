@@ -58,7 +58,7 @@ jobs:
           exit 1
       - name: Upload fuzz failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: payment-id-fuzz-failure
           path: |
