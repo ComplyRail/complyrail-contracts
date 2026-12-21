@@ -1231,14 +1231,17 @@ fn test_reclaim_held_payment_after_deadline() {
 }
 
 #[test]
-fn test_admin_can_release_and_reject_held_payment() {
+fn test_admin_cannot_release_held_payment_while_originator_suspended_but_can_reject() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
     assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
 
-    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "manual release while held"));
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+    // #168: release_payment also checks the originating VASP, so a Held payment
+    // whose sender is suspended cannot be released.
+    let released = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, "manual release while held"));
+    assert!(released.is_err());
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
 
     // Separate payment to exercise reject on Held.
     let p2 = pending_payment(&env, &client, &admin);
@@ -1246,5 +1249,175 @@ fn test_admin_can_release_and_reject_held_payment() {
     assert_eq!(client.get_payment(&p2.payment_id).unwrap().status, PaymentStatus::Held);
     client.reject_payment(&admin, &p2.payment_id, &String::from_str(&env, "manual reject while held"));
     assert_eq!(client.get_payment(&p2.payment_id).unwrap().status, PaymentStatus::Rejected);
+}
+
+// ---------------------------------------------------------------------------
+// #168: release_payment must also check the originating VASP
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_release_fails_when_originator_suspended() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+
+    let result = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, "approved"));
+    assert!(result.is_err());
+
+    let payment = client.get_payment(&p.payment_id).unwrap();
+    assert_eq!(payment.status, PaymentStatus::Held);
+}
+
+#[test]
+fn test_release_succeeds_when_both_vasps_active() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "approved"));
+
+    let payment = client.get_payment(&p.payment_id).unwrap();
+    assert_eq!(payment.status, PaymentStatus::Released);
+}
+
+// ---------------------------------------------------------------------------
+// #167: reclaim_payment's event and resolution reason
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_reclaim_sets_resolution_reason() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    client.reclaim_payment(&p.from_vasp, &p.payment_id);
+
+    let payment = client.get_payment(&p.payment_id).unwrap();
+    assert_eq!(payment.status, PaymentStatus::Reclaimed);
+    assert_eq!(payment.resolution_reason, Some(String::from_str(&env, "deadline passed")));
+}
+
+#[test]
+fn test_reclaim_event_contains_sender_and_amount() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    let amount = client.get_payment(&p.payment_id).unwrap().amount;
+
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    client.reclaim_payment(&p.from_vasp, &p.payment_id);
+
+    let all_events = env.events().all();
+    let (_, topics, data) = all_events.last().unwrap();
+
+    let expected_topic = soroban_sdk::Symbol::new(&env, "pay_rec");
+    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+        .expect("topic must be a Symbol");
+    assert_eq!(got_topic, expected_topic);
+
+    let (evt_id, evt_sender, evt_amount): (BytesN<32>, Address, i128) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+
+    assert_eq!(evt_id, p.payment_id);
+    assert_eq!(evt_sender, p.from_vasp);
+    assert_eq!(evt_amount, amount);
+}
+
+// ---------------------------------------------------------------------------
+// #170: att_sub must carry the message hash and IVMS version
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_attestation_event_contains_hash_and_version() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let message_hash = BytesN::from_array(&env, &[7u8; 32]);
+    let ivms_version = String::from_str(&env, "1.0");
+    client.submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &ivms_version);
+
+    let all_events = env.events().all();
+    let (_, topics, data) = all_events.last().unwrap();
+
+    let expected_topic = soroban_sdk::Symbol::new(&env, "att_sub");
+    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+        .expect("topic must be a Symbol");
+    assert_eq!(got_topic, expected_topic);
+
+    let (evt_id, evt_caller, evt_hash, evt_version): (BytesN<32>, Address, BytesN<32>, String) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+
+    assert_eq!(evt_id, p.payment_id);
+    assert_eq!(evt_caller, p.to_vasp);
+    assert_eq!(evt_hash, message_hash);
+    assert_eq!(evt_version, ivms_version);
+}
+
+// ---------------------------------------------------------------------------
+// #169: submit_payment must emit a release for auto-released payments
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_auto_released_payment_emits_pay_rel() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    let amount = THRESHOLD / 2;
+    let payment_id = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &amount);
+
+    // Read events before any further client call: env.events().all() only
+    // reports the most recent invocation.
+    let all_events = env.events().all();
+    let (_, topics, data) = all_events.last().unwrap();
+
+    let payment = client.get_payment(&payment_id).unwrap();
+    assert_eq!(payment.status, PaymentStatus::Released);
+    assert!(payment.resolution_reason.is_some());
+
+    let expected_topic = soroban_sdk::Symbol::new(&env, "pay_rel");
+    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+        .expect("topic must be a Symbol");
+    assert_eq!(got_topic, expected_topic);
+
+    let (evt_id, evt_caller, evt_amount, _evt_reason): (BytesN<32>, Address, i128, String) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+
+    assert_eq!(evt_id, payment_id);
+    assert_eq!(evt_caller, from_vasp);
+    assert_eq!(evt_amount, amount);
+}
+
+#[test]
+fn test_pending_payment_does_not_emit_pay_rel() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
+
+    // Read events before any further client call (see the auto-release test).
+    let all_events = env.events().all();
+    let (_, topics, _data) = all_events.last().unwrap();
+    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+        .expect("topic must be a Symbol");
+    assert_eq!(got_topic, soroban_sdk::Symbol::new(&env, "pay_sub"));
+
+    let pay_rel = soroban_sdk::Symbol::new(&env, "pay_rel");
+    for (_, t, _) in all_events.iter() {
+        let topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &t.first().unwrap())
+            .expect("topic must be a Symbol");
+        assert!(topic != pay_rel, "a pending payment must not emit pay_rel");
+    }
 }
 
