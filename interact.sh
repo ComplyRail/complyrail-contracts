@@ -78,9 +78,8 @@ if [ "$DRY_RUN" = false ]; then
   fi
 fi
 
-# Validate a Stellar strkey by its format: G... for accounts, C... for contracts.
+# Validate a Stellar strkey by its format and CRC16-XModem checksum.
 # Usage: validate_strkey <value> <expected-kind: account|contract> <arg-name>
-# Note: this checks the format only, not the checksum.
 validate_strkey() {
   local value="$1"
   local kind="$2"
@@ -109,6 +108,39 @@ validate_strkey() {
       exit 1
       ;;
   esac
+
+  # Verify CRC16-XModem checksum (polynomial 0x1021, init 0x0000, no reflection).
+  # The strkey is base32-encoded (no padding); the last 2 bytes of the decoded
+  # payload are the checksum of all preceding bytes in little-endian order.
+  if ! python3 - "$value" <<'PYEOF'
+import sys, base64
+
+def crc16_xmodem(data):
+    crc = 0x0000
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = (crc << 1) ^ 0x1021
+            else:
+                crc <<= 1
+            crc &= 0xFFFF
+    return crc
+
+strkey = sys.argv[1]
+# Base32 without padding: pad to a multiple of 8 chars
+padding = (8 - len(strkey) % 8) % 8
+decoded = base64.b32decode(strkey + '=' * padding)
+payload = decoded[:-2]
+checksum_bytes = decoded[-2:]
+expected = crc16_xmodem(payload)
+actual = checksum_bytes[0] | (checksum_bytes[1] << 8)  # little-endian
+sys.exit(0 if expected == actual else 1)
+PYEOF
+  then
+    echo "❌ Error: '$value' has an invalid CRC16 checksum ($name)"
+    exit 1
+  fi
 }
 
 # Require a non-empty argument. Usage: require_arg <value> <arg-name>
@@ -231,6 +263,12 @@ case "$ACTION" in
     validate_strkey "$CALLER" account caller
     validate_strkey "$VASP" account vasp
 
+    # #217 — PUBLIC_KEY must be exactly 64 hex characters
+    if ! [[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      echo "❌ Error: public_key must be exactly 64 hex characters (got '${#PUBLIC_KEY}' characters)"
+      exit 1
+    fi
+
     echo "Registering VASP..."
     echo "Caller: $CALLER"
     echo "VASP: $VASP"
@@ -271,6 +309,12 @@ case "$ACTION" in
     validate_strkey "$TO_VASP" account to_vasp
     validate_strkey "$BENEFICIARY" account beneficiary
     validate_strkey "$ASSET" contract asset
+
+    # #218 — amount must be a positive integer (> 0)
+    if ! [[ "$AMOUNT" =~ ^[0-9]+$ ]] || [ "$AMOUNT" -le 0 ]; then
+      echo "❌ Error: amount must be a positive integer greater than 0 (got '$AMOUNT')"
+      exit 1
+    fi
 
     echo "Submitting payment..."
     echo "From: $FROM_VASP"
@@ -324,6 +368,12 @@ case "$ACTION" in
     require_arg "$AMOUNT" "amount"
     validate_strkey "$ASSET" contract asset
 
+    # #218 — amount must be a non-negative integer (>= 0)
+    if ! [[ "$AMOUNT" =~ ^[0-9]+$ ]]; then
+      echo "❌ Error: amount must be a non-negative integer (got '$AMOUNT')"
+      exit 1
+    fi
+
     echo "Setting threshold..."
 
     run_stellar contract invoke \
@@ -336,6 +386,177 @@ case "$ACTION" in
       --amount "$AMOUNT"
 
     echo "✅ Threshold set"
+    ;;
+
+  attest)
+    PAYMENT_ID=""
+    i=2
+    while [ $i -lt ${#POSITIONAL[@]} ]; do
+      case "${POSITIONAL[$i]}" in
+        --payment-id)
+          i=$((i+1))
+          PAYMENT_ID="${POSITIONAL[$i]}"
+          ;;
+      esac
+      i=$((i+1))
+    done
+
+    require_arg "$PAYMENT_ID" "--payment-id"
+
+    echo "Attesting payment '$PAYMENT_ID'..."
+
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- attest \
+      --payment_id "$PAYMENT_ID"
+
+    echo "✅ Payment attested"
+    ;;
+
+  release)
+    PAYMENT_ID=""
+    i=2
+    while [ $i -lt ${#POSITIONAL[@]} ]; do
+      case "${POSITIONAL[$i]}" in
+        --payment-id)
+          i=$((i+1))
+          PAYMENT_ID="${POSITIONAL[$i]}"
+          ;;
+      esac
+      i=$((i+1))
+    done
+
+    require_arg "$PAYMENT_ID" "--payment-id"
+
+    echo "Releasing payment '$PAYMENT_ID'..."
+
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- release \
+      --payment_id "$PAYMENT_ID"
+
+    echo "✅ Payment released"
+    ;;
+
+  reject)
+    PAYMENT_ID=""
+    i=2
+    while [ $i -lt ${#POSITIONAL[@]} ]; do
+      case "${POSITIONAL[$i]}" in
+        --payment-id)
+          i=$((i+1))
+          PAYMENT_ID="${POSITIONAL[$i]}"
+          ;;
+      esac
+      i=$((i+1))
+    done
+
+    require_arg "$PAYMENT_ID" "--payment-id"
+
+    echo "Rejecting payment '$PAYMENT_ID'..."
+
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- reject \
+      --payment_id "$PAYMENT_ID"
+
+    echo "✅ Payment rejected"
+    ;;
+
+  reclaim)
+    PAYMENT_ID=""
+    i=2
+    while [ $i -lt ${#POSITIONAL[@]} ]; do
+      case "${POSITIONAL[$i]}" in
+        --payment-id)
+          i=$((i+1))
+          PAYMENT_ID="${POSITIONAL[$i]}"
+          ;;
+      esac
+      i=$((i+1))
+    done
+
+    require_arg "$PAYMENT_ID" "--payment-id"
+
+    echo "Reclaiming payment '$PAYMENT_ID'..."
+
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- reclaim \
+      --payment_id "$PAYMENT_ID"
+
+    echo "✅ Payment reclaimed"
+    ;;
+
+  renewal)
+    PAYMENT_ID=""
+    i=2
+    while [ $i -lt ${#POSITIONAL[@]} ]; do
+      case "${POSITIONAL[$i]}" in
+        --payment-id)
+          i=$((i+1))
+          PAYMENT_ID="${POSITIONAL[$i]}"
+          ;;
+      esac
+      i=$((i+1))
+    done
+
+    require_arg "$PAYMENT_ID" "--payment-id"
+
+    echo "Renewing payment '$PAYMENT_ID'..."
+
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- renewal \
+      --payment_id "$PAYMENT_ID"
+
+    echo "✅ Payment renewal submitted"
+    ;;
+
+  update-vasp-status)
+    VASP_ADDRESS=""
+    STATUS=""
+    i=2
+    while [ $i -lt ${#POSITIONAL[@]} ]; do
+      case "${POSITIONAL[$i]}" in
+        --vasp-address)
+          i=$((i+1))
+          VASP_ADDRESS="${POSITIONAL[$i]}"
+          ;;
+        --status)
+          i=$((i+1))
+          STATUS="${POSITIONAL[$i]}"
+          ;;
+      esac
+      i=$((i+1))
+    done
+
+    validate_strkey "$VASP_ADDRESS" account --vasp-address
+    require_arg "$STATUS" "--status"
+
+    echo "Updating VASP status..."
+    echo "VASP address: $VASP_ADDRESS"
+    echo "Status: $STATUS"
+
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- update_vasp_status \
+      --vasp "$VASP_ADDRESS" \
+      --status "$STATUS"
+
+    echo "✅ VASP status updated"
     ;;
 
   *)
@@ -356,14 +577,42 @@ case "$ACTION" in
     echo "  local   - Local quickstart network (http://localhost:8000/soroban/rpc)"
     echo ""
     echo "Actions:"
-    echo "  initialize <admin> - Initialize the contract with an admin"
-    echo "  status                  - Get contract info (admins and registered VASPs)"
-    echo "  register-vasp <caller> <vasp> <name> <jurisdiction> <public_key> <expiry_days> - Register VASP"
-    echo "  submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> <amount> - Submit payment"
-    echo "  get-threshold <asset> <jurisdiction> - Get threshold"
-    echo "  set-threshold <asset> <jurisdiction> <amount> - Set threshold"
+    echo "  initialize <admin>"
+    echo "      Initialize the contract with an admin"
+    echo "  status"
+    echo "      Get contract info (admins and registered VASPs)"
     echo ""
-    echo "All address arguments are required and validated as Stellar strkeys."
+    echo "  register-vasp <caller> <vasp> <name> <jurisdiction> <public_key> <expiry_days>"
+    echo "      Register a VASP. public_key must be 64 hex characters."
+    echo ""
+    echo "  submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> <amount>"
+    echo "      Submit a payment. amount must be a positive integer (> 0)."
+    echo ""
+    echo "  get-threshold <asset> <jurisdiction>"
+    echo "      Get the compliance threshold for an asset/jurisdiction pair."
+    echo ""
+    echo "  set-threshold <asset> <jurisdiction> <amount>"
+    echo "      Set the compliance threshold. amount must be a non-negative integer (>= 0)."
+    echo ""
+    echo "  attest --payment-id <id>"
+    echo "      Attest a pending payment."
+    echo ""
+    echo "  release --payment-id <id>"
+    echo "      Release a held payment."
+    echo ""
+    echo "  reject --payment-id <id>"
+    echo "      Reject a pending payment."
+    echo ""
+    echo "  reclaim --payment-id <id>"
+    echo "      Reclaim an uncompleted payment."
+    echo ""
+    echo "  renewal --payment-id <id>"
+    echo "      Submit a renewal for a payment."
+    echo ""
+    echo "  update-vasp-status --vasp-address <address> --status <status>"
+    echo "      Update the status of a registered VASP."
+    echo ""
+    echo "All address arguments are validated as Stellar strkeys (format + CRC16 checksum)."
     echo ""
     echo "Examples:"
     echo "  ./interact.sh testnet status"
@@ -371,6 +620,12 @@ case "$ACTION" in
     echo "  ./interact.sh testnet register-vasp <caller> <vasp> \"Acme Corp\" US <public_key> 365"
     echo "  ./interact.sh testnet submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> 5000"
     echo "  ./interact.sh --dry-run public set-threshold <asset> US 100000 --mainnet"
+    echo "  ./interact.sh testnet attest --payment-id abc123"
+    echo "  ./interact.sh testnet release --payment-id abc123"
+    echo "  ./interact.sh testnet reject --payment-id abc123"
+    echo "  ./interact.sh testnet reclaim --payment-id abc123"
+    echo "  ./interact.sh testnet renewal --payment-id abc123"
+    echo "  ./interact.sh testnet update-vasp-status --vasp-address G... --status active"
     exit 1
     ;;
 esac

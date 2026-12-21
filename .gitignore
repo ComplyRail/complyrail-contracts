@@ -29,3 +29,32 @@ src/snapshots/
 *.snap.new
 **/__snapshots__/
 test_snapshots/
+# Test snapshots
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+out/
+*.js.map
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Editor
+
+# Coverage
+coverage/
+.nyc_output/
+
+# Logs
+logs/
