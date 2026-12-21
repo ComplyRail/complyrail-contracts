@@ -29,15 +29,11 @@ Thumbs.db
 .soroban/
 
 # CI-generated artifacts and test snapshots
-target-repro-*/
-wasm-sha256.txt
 fuzz-log.txt
 fuzz-failure.txt
 *.log
-snapshots/
 tests/snapshots/
 src/snapshots/
-*.snap
 *.snap.new
 **/__snapshots__/
 test_snapshots/
@@ -92,7 +88,6 @@ __snapshots__/
 # Environment / secrets
 
 # Compiled WASM artifacts (reproduced by build)
-*.wasm
 
 # Fuzz corpus and artifacts
 fuzz/corpus/
@@ -100,3 +95,11 @@ fuzz/artifacts/
 
 # Misc editor / tool output
 *.bak
+
+
+
+
+
+# Test snapshots (generated artefacts, not source)
+
+# Reproducible-build staging directories
