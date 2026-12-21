@@ -2399,3 +2399,150 @@ fn test_reject_payment_works_while_registry_frozen() {
     assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
 }
 
+// ---------------------------------------------------------------------------
+// Held payments: suspension path and lifecycle (#90, #249)
+// ---------------------------------------------------------------------------
+
+/// Suspending a VASP transitions all of its Pending payments to Held.
+#[test]
+fn test_suspend_vasp_moves_pending_payments_to_held() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+}
+
+/// An admin can reject a Held payment directly.
+#[test]
+fn test_reject_works_on_held_payment() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "rejected while held"));
+
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
+    assert!(client.get_payment(&p.payment_id).unwrap().resolved_at.is_some());
+}
+
+/// An admin can release a Held payment once both VASPs are active again.
+#[test]
+fn test_release_works_on_held_payment_after_reactivation() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    // Reactivate the VASP so both parties are Active, then release.
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Active);
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "cleared after reactivation"));
+
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+    assert!(client.get_payment(&p.payment_id).unwrap().resolved_at.is_some());
+}
+
+/// Reactivating a suspended VASP within the attestation window restores
+/// its Held payments to Pending so they can be attested or admin-resolved.
+#[test]
+fn test_reactivation_within_window_restores_held_to_pending() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    // Reactivate before the window closes.
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Active);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+}
+
+/// Reactivating after the window leaves Held payments in Held state.
+#[test]
+fn test_reactivation_after_window_leaves_held_payments_held() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    // Move past the attestation deadline.
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + DAY);
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Active);
+
+    // The payment window has closed, so the payment stays Held.
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+}
+
+// ---------------------------------------------------------------------------
+// reclaim_payment: sender check, deadline check, status requirement (#91, #250)
+// ---------------------------------------------------------------------------
+
+/// Only the originating VASP (sender) may reclaim a payment.
+#[test]
+fn test_reclaim_by_non_sender_fails() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+
+    // The receiver is not allowed to reclaim.
+    let result = client.try_reclaim_payment(&p.to_vasp, &p.payment_id);
+    assert!(result.is_err(), "receiver must not be able to reclaim");
+
+    // A completely unrelated address is not allowed either.
+    let outsider = Address::generate(&env);
+    let result2 = client.try_reclaim_payment(&outsider, &p.payment_id);
+    assert!(result2.is_err(), "outsider must not be able to reclaim");
+
+    // Payment must still be Pending.
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+}
+
+/// reclaim_payment fails before the payment deadline and succeeds after it.
+#[test]
+fn test_reclaim_before_deadline_fails_after_deadline_succeeds() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    // Still within the window: reclaim must be refused.
+    let result = client.try_reclaim_payment(&p.from_vasp, &p.payment_id);
+    assert!(result.is_err(), "reclaim must fail before the payment deadline");
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+
+    // Exactly at the deadline boundary (not strictly after): still refused.
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS);
+    let result = client.try_reclaim_payment(&p.from_vasp, &p.payment_id);
+    assert!(result.is_err(), "reclaim must fail when timestamp equals the deadline");
+
+    // One second past the deadline: now allowed.
+    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    client.reclaim_payment(&p.from_vasp, &p.payment_id);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Reclaimed);
+    assert!(client.get_payment(&p.payment_id).unwrap().resolved_at.is_some());
+}
+
+/// A Held payment that has not passed the deadline cannot be reclaimed.
+#[test]
+fn test_reclaim_held_payment_before_deadline_fails() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    // Suspend the VASP to put the payment into Held.
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    // Deadline has not passed: reclaim must fail.
+    let result = client.try_reclaim_payment(&p.from_vasp, &p.payment_id);
+    assert!(result.is_err(), "reclaim of a Held payment must fail before the deadline");
+
+    // Payment must remain Held.
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+}
+
