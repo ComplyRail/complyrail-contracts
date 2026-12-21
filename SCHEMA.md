@@ -86,6 +86,21 @@ VaspEntry {
 }
 ```
 
+### PaymentStatus state machine (#160, #161)
+
+| From | To | Trigger | Notes |
+|---|---|---|---|
+| `Pending` | `Released` | `submit_attestation` (beneficiary attests before the deadline) | Also set immediately on `submit_payment` when the amount is below threshold. |
+| `Pending` | `Held` | `update_vasp_status` moves `from_vasp` or `to_vasp` out of `Active` | Deadline (`created_at + PAYMENT_WINDOW_SECS`) is unaffected. |
+| `Pending` | `Rejected` | `reclaim_payment` (sender, after the deadline) or `reject_payment` (admin, any time) | |
+| `Pending` | `Released` | `release_payment` (admin, any time) | |
+| `Held` | `Pending` | `update_vasp_status` moves the VASP back to `Active`, *and* the original deadline has not yet passed | If the deadline has already passed, the payment stays `Held` — see the next two rows. |
+| `Held` | `Rejected` | `reclaim_payment` (sender, after the deadline) or `reject_payment` (admin, any time) | Reclaiming a `Held` payment after the deadline does not require the VASP to reactivate first. |
+| `Held` | `Released` | `release_payment` (admin, any time) | |
+| `Released` / `Rejected` | *(terminal)* | — | Eligible for `prune_resolved_payments`, which also drops the id from `pay_ids` and from both VASPs' `pidx` entries. |
+
+A `Held` payment can therefore always be resolved: it resumes automatically on reactivation within the window, the sender can reclaim it once the window closes (whether or not the VASP ever reactivates), and an admin can release or reject it at any time regardless of the window.
+
 ### ThresholdConfig
 
 Thresholds are stored in a `Map<String, i128>` keyed by `"<asset_address>:<jurisdiction>"`. Amounts are in the asset's smallest unit (stroops for XLM-equivalent assets).
