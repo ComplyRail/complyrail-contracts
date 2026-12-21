@@ -237,6 +237,11 @@ jobs:
 
   smoke-test:
     runs-on: ubuntu-latest
+    env:
+      # Dry-run placeholders only: valid strkey shapes so interact.sh's
+      # fail-closed validation accepts them; nothing is sent to a network.
+      CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      SIGNER: smoke
     steps:
       - uses: actions/checkout@v4
       - name: Make scripts executable
@@ -267,13 +272,25 @@ jobs:
           exit 1
       - name: Dry-run deploy
         run: ./deploy.sh testnet --yes --dry-run
-      - name: Run interact actions
+      - name: Dry-run every supported interact.sh action
         run: |
           set -euo pipefail
-          for action in deploy initialise register-vasp set-threshold submit-payment; do
-            echo "Running interact.sh action: $action"
-            ./interact.sh testnet "$action" --yes
-          done
+          # Placeholder strkeys: 56 chars each, base32 bodies only, all distinct.
+          G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          G_VASP_ONE="GAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          G_VASP_TWO="GAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          G_BENEFICIARY="GAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          # Non-zero 32-byte public key placeholder (64 lowercase hex chars).
+          PUBLIC_KEY="1100000000000000000000000000000000000000000000000000000000000022"
+
+          ./interact.sh testnet status --dry-run
+          ./interact.sh testnet initialize "$G_ADMIN" --dry-run
+          ./interact.sh testnet register-vasp \
+            "$G_ADMIN" "$G_VASP_ONE" "Smoke VASP" "US" "$PUBLIC_KEY" 365 --dry-run
+          ./interact.sh testnet set-threshold "$CONTRACT_ID" "US" 100000 --dry-run
+          ./interact.sh testnet get-threshold "$CONTRACT_ID" "US" --dry-run
+          ./interact.sh testnet submit-payment \
+            "$G_VASP_ONE" "$G_VASP_TWO" "$G_BENEFICIARY" "$CONTRACT_ID" 1000 --dry-run
       - name: Dump quickstart logs on failure
         if: failure()
         run: docker logs stellar || true
@@ -286,57 +303,195 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
       - name: Install Stellar CLI
         run: |
           cargo install --locked stellar-cli --features opt
       - name: Start local network
         run: |
+          set -euo pipefail
           stellar network start local
           stellar keys generate deployer --network local --fund
-          stellar keys generate caller --network local --fund
           stellar keys generate vasp --network local --fund
+          stellar keys generate vasp2 --network local --fund
           stellar keys generate beneficiary --network local --fund
+      - name: Build the wasm32v1-none artifact
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target wasm32v1-none
+          WASM_PATH="target/wasm32v1-none/release/complyrail_contracts.wasm"
+          if [ ! -f "$WASM_PATH" ]; then
+            echo "::error::Build did not produce $WASM_PATH"
+            exit 1
+          fi
+          echo "Built $WASM_PATH ($(stat -c%s "$WASM_PATH") bytes)"
       - name: Deploy contract
         run: |
+          set -euo pipefail
+          WASM_PATH="target/wasm32v1-none/release/complyrail_contracts.wasm"
           CONTRACT_ID=$(stellar contract deploy \
-            --wasm target/wasm32-unknown-unknown/release/*.wasm \
+            --wasm "$WASM_PATH" \
             --source deployer \
             --network local)
+          if ! printf '%s' "$CONTRACT_ID" | grep -Eq '^C[A-Z2-7]{55}$'; then
+            echo "::error::stellar contract deploy did not return a valid contract strkey: $CONTRACT_ID"
+            exit 1
+          fi
           echo "CONTRACT_ID=$CONTRACT_ID" >> "$GITHUB_ENV"
-      - name: Resolve addresses and public key
+      - name: Resolve addresses and public keys
         run: |
-          CALLER_ADDRESS=$(stellar keys address caller)
+          set -euo pipefail
+          ADMIN_ADDRESS=$(stellar keys address deployer)
           VASP_ADDRESS=$(stellar keys address vasp)
+          VASP2_ADDRESS=$(stellar keys address vasp2)
           BENEFICIARY_ADDRESS=$(stellar keys address beneficiary)
-          PUBLIC_KEY=$(stellar keys show vasp --show-secret | head -n 1)
-          echo "CALLER_ADDRESS=$CALLER_ADDRESS" >> "$GITHUB_ENV"
+
+          # Derive the ed25519 public key from each account strkey's base32
+          # body (version byte + 32 raw key bytes). The secret key is never
+          # printed or referenced anywhere in this workflow.
+          derive_public_key() {
+            python3 -c "import base64,sys; body=sys.argv[1][1:]; raw=base64.b32decode(body + '=' * (-len(body) % 8)); print(raw[1:33].hex())" "$1"
+          }
+
+          for STRKEY in "$ADMIN_ADDRESS" "$VASP_ADDRESS" "$VASP2_ADDRESS" "$BENEFICIARY_ADDRESS"; do
+            if ! printf '%s' "$STRKEY" | grep -Eq '^G[A-Z2-7]{55}$'; then
+              echo "::error::Unexpected account strkey: $STRKEY"
+              exit 1
+            fi
+          done
+
+          PUBLIC_KEY="$(derive_public_key "$VASP_ADDRESS")"
+          PUBLIC_KEY2="$(derive_public_key "$VASP2_ADDRESS")"
+
+          for KEY in "$PUBLIC_KEY" "$PUBLIC_KEY2"; do
+            if ! printf '%s' "$KEY" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::Derived public key is not 64 lowercase hex chars: $KEY"
+              exit 1
+            fi
+            if printf '%s' "$KEY" | grep -Eq '^0{64}$'; then
+              echo "::error::Derived public key is all zeros: $KEY"
+              exit 1
+            fi
+          done
+
+          echo "CALLER_ADDRESS=$ADMIN_ADDRESS" >> "$GITHUB_ENV"
+          echo "ADMIN_ADDRESS=$ADMIN_ADDRESS" >> "$GITHUB_ENV"
           echo "VASP_ADDRESS=$VASP_ADDRESS" >> "$GITHUB_ENV"
+          echo "VASP2_ADDRESS=$VASP2_ADDRESS" >> "$GITHUB_ENV"
           echo "BENEFICIARY_ADDRESS=$BENEFICIARY_ADDRESS" >> "$GITHUB_ENV"
           echo "PUBLIC_KEY=$PUBLIC_KEY" >> "$GITHUB_ENV"
-      - name: Smoke test status
+          echo "PUBLIC_KEY2=$PUBLIC_KEY2" >> "$GITHUB_ENV"
+      - name: Smoke test initialize
+        env:
+          SIGNER: deployer
         run: |
           set -euo pipefail
-          ./interact.sh status
-      - name: Smoke test register-vasp
+          OUTPUT=$(./interact.sh local initialize "$ADMIN_ADDRESS")
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'Contract initialized'; then
+            echo "::error::initialize did not report success"
+            exit 1
+          fi
+      - name: Smoke test status shows the admin
+        env:
+          SIGNER: deployer
         run: |
           set -euo pipefail
-          ./interact.sh register-vasp \
-            --caller "$CALLER_ADDRESS" \
-            --vasp "$VASP_ADDRESS" \
-            --name "Smoke VASP" \
-            --jurisdiction "US" \
-            --public-key "$PUBLIC_KEY" \
-            --expiry-days 365
+          OUTPUT=$(./interact.sh local status)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -Fq "$ADMIN_ADDRESS"; then
+            echo "::error::status output does not list the admin/deployer address"
+            exit 1
+          fi
+      - name: Smoke test register-vasp (first VASP)
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local register-vasp \
+            "$ADMIN_ADDRESS" \
+            "$VASP_ADDRESS" \
+            "Smoke VASP" \
+            "US" \
+            "$PUBLIC_KEY" \
+            365)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'VASP registered'; then
+            echo "::error::register-vasp did not report success for the first VASP"
+            exit 1
+          fi
+      - name: Smoke test register-vasp (second VASP)
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local register-vasp \
+            "$ADMIN_ADDRESS" \
+            "$VASP2_ADDRESS" \
+            "Smoke VASP 2" \
+            "US" \
+            "$PUBLIC_KEY2" \
+            365)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'VASP registered'; then
+            echo "::error::register-vasp did not report success for the second VASP"
+            exit 1
+          fi
+      - name: Smoke test status lists the registered VASP
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local status)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -Fq "$VASP_ADDRESS"; then
+            echo "::error::status output does not list the registered VASP address"
+            exit 1
+          fi
+      - name: Smoke test set-threshold
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local set-threshold "$CONTRACT_ID" "US" 100000)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'Threshold set'; then
+            echo "::error::set-threshold did not report success"
+            exit 1
+          fi
+      - name: Smoke test get-threshold
+        env:
+          SIGNER: deployer
+        run: |
+          set -euo pipefail
+          OUTPUT=$(./interact.sh local get-threshold "$CONTRACT_ID" "US")
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q '100000'; then
+            echo "::error::get-threshold did not return the expected threshold 100000"
+            exit 1
+          fi
       - name: Smoke test submit-payment
+        env:
+          SIGNER: vasp
         run: |
           set -euo pipefail
-          ./interact.sh submit-payment \
-            --from-vasp "$CALLER_ADDRESS" \
-            --to-vasp "$VASP_ADDRESS" \
-            --beneficiary "$BENEFICIARY_ADDRESS" \
-            --asset "USDC" \
-            --amount 100
+          OUTPUT=$(./interact.sh local submit-payment \
+            "$VASP_ADDRESS" \
+            "$VASP2_ADDRESS" \
+            "$BENEFICIARY_ADDRESS" \
+            "$CONTRACT_ID" \
+            1000)
+          printf '%s\n' "$OUTPUT"
+          if ! printf '%s' "$OUTPUT" | grep -q 'Payment submitted'; then
+            echo "::error::submit-payment did not report success"
+            exit 1
+          fi
+          if ! printf '%s' "$OUTPUT" | grep -Eq 'Payment id.*[0-9a-fA-F]{64}'; then
+            echo "::error::submit-payment output does not contain a 64-hex payment id"
+            exit 1
+          fi
       - name: Stop local network
         if: always()
         run: |

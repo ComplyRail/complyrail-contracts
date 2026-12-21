@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+- CI smoke job now builds the wasm32v1-none artifact before deploying it, deploys the exact artifact path, and asserts each step's output (admin address, VASP registration, threshold value, payment id).
+- The smoke job derives the VASP ed25519 public keys from account strkeys without printing or referencing secret material.
+- The smoke job exports the right `SIGNER` identity per step and passes interact.sh its positional arguments in the order it parses.
+- The `smoke-test` job dry-runs only actions interact.sh actually supports, with valid placeholder strkeys.
+
+### Added
+- Scheduled payment-id fuzz workflow (`.github/workflows/fuzz.yml`) that runs the fuzz test nightly and uploads failure artifacts (seed, iteration count, failing iteration).
+- `interact.sh` accepts a `local` network (quickstart standalone RPC/passphrase) and a new `initialize` action, and prints the payment id on submission.
+
 ## [v0.2.0] — Phase 2
 
 **Commit:** `a776cae`

@@ -2,7 +2,7 @@
 set -e
 
 # ComplyRail Contracts Interaction Script
-# Usage: ./interact.sh [testnet|public] [action] [args...] [--mainnet] [--dry-run] [--yes]
+# Usage: ./interact.sh [testnet|public|local] [action] [args...] [--mainnet] [--dry-run] [--yes]
 
 # Parse flags out of the positional arguments
 DRY_RUN=false
@@ -33,6 +33,8 @@ ACTION="${POSITIONAL[1]:-status}"
 case "$NETWORK" in
   testnet)
     ;;
+  local)
+    ;;
   public)
     if [ "$MAINNET_FLAG" != true ]; then
       echo "❌ Error: 'public' requires an explicit --mainnet flag"
@@ -42,7 +44,7 @@ case "$NETWORK" in
     ;;
   *)
     echo "❌ Error: invalid network '$NETWORK'"
-    echo "Accepted values: testnet, public"
+    echo "Accepted values: testnet, public, local"
     exit 1
     ;;
 esac
@@ -120,13 +122,21 @@ require_arg() {
 validate_strkey "$CONTRACT_ID" contract CONTRACT_ID
 
 # Set network
-if [ "$NETWORK" = "testnet" ]; then
-  export SOROBAN_RPC_URL="https://soroban-testnet.stellar.org"
-  export SOROBAN_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
-else
-  export SOROBAN_RPC_URL="https://soroban.stellar.org"
-  export SOROBAN_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
-fi
+case "$NETWORK" in
+  testnet)
+    export SOROBAN_RPC_URL="https://soroban-testnet.stellar.org"
+    export SOROBAN_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+    ;;
+  local)
+    # Stellar quickstart local network values.
+    export SOROBAN_RPC_URL="http://localhost:8000/soroban/rpc"
+    export SOROBAN_NETWORK_PASSPHRASE="Standalone Network ; February 2017"
+    ;;
+  *)
+    export SOROBAN_RPC_URL="https://soroban.stellar.org"
+    export SOROBAN_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
+    ;;
+esac
 
 echo "📋 Contract: $CONTRACT_ID"
 echo "🌐 Network: $NETWORK"
@@ -166,6 +176,25 @@ run_stellar() {
 }
 
 case "$ACTION" in
+  initialize)
+    ADMIN="${POSITIONAL[2]}"
+
+    require_arg "$ADMIN" "admin"
+    validate_strkey "$ADMIN" account admin
+
+    echo "Initializing contract..."
+    echo "Admin: $ADMIN"
+
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- initialize \
+      --admin "$ADMIN"
+
+    echo "✅ Contract initialized"
+    ;;
+
   status)
     echo "Getting contract status..."
     echo ""
@@ -250,7 +279,7 @@ case "$ACTION" in
     echo "Asset: $ASSET"
     echo "Amount: $AMOUNT"
 
-    run_stellar contract invoke \
+    PAYMENT_ID_OUTPUT=$(run_stellar contract invoke \
       --id "$CONTRACT_ID" \
       --source "$SIGNER" \
       --network "$NETWORK" \
@@ -259,7 +288,9 @@ case "$ACTION" in
       --to_vasp "$TO_VASP" \
       --beneficiary "$BENEFICIARY" \
       --asset "$ASSET" \
-      --amount "$AMOUNT"
+      --amount "$AMOUNT")
+
+    echo "🧾 Payment id: $PAYMENT_ID_OUTPUT"
 
     echo "✅ Payment submitted"
     ;;
@@ -308,7 +339,7 @@ case "$ACTION" in
     ;;
 
   *)
-    echo "Usage: ./interact.sh [testnet|public] [action] [args...] [--mainnet] [--dry-run] [--yes]"
+    echo "Usage: ./interact.sh [testnet|public|local] [action] [args...] [--mainnet] [--dry-run] [--yes]"
     echo ""
     echo "Environment:"
     echo "  CONTRACT_ID - Contract ID to interact with (required)"
@@ -319,7 +350,13 @@ case "$ACTION" in
     echo "  --dry-run   - Print stellar commands instead of executing them"
     echo "  --yes       - Skip the confirmation prompt for public actions"
     echo ""
+    echo "Networks:"
+    echo "  testnet - Stellar testnet"
+    echo "  public  - Stellar public network (requires --mainnet)"
+    echo "  local   - Local quickstart network (http://localhost:8000/soroban/rpc)"
+    echo ""
     echo "Actions:"
+    echo "  initialize <admin> - Initialize the contract with an admin"
     echo "  status                  - Get contract info (admins and registered VASPs)"
     echo "  register-vasp <caller> <vasp> <name> <jurisdiction> <public_key> <expiry_days> - Register VASP"
     echo "  submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> <amount> - Submit payment"
@@ -330,6 +367,7 @@ case "$ACTION" in
     echo ""
     echo "Examples:"
     echo "  ./interact.sh testnet status"
+    echo "  ./interact.sh local initialize <admin>"
     echo "  ./interact.sh testnet register-vasp <caller> <vasp> \"Acme Corp\" US <public_key> 365"
     echo "  ./interact.sh testnet submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> 5000"
     echo "  ./interact.sh --dry-run public set-threshold <asset> US 100000 --mainnet"
