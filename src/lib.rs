@@ -31,7 +31,9 @@ pub enum ComplyError {
 const MAX_ADMINS: u32 = 16;
 
 /// Contract version. Increment on every breaking interface change.
-pub const VERSION: &str = "1.0.0";
+/// Bumped to 2.0.0 for #166: `PaymentStatus` gained a new `Reclaimed` variant,
+/// which changes the enum's XDR shape for any client that matches on it.
+pub const VERSION: &str = "2.0.0";
 /// Extend a record once it has less than this many ledgers left (#59).
 const LEDGER_TTL_THRESHOLD: u32 = 100_000;
 /// Extend a record to this many ledgers from now (#59).
@@ -346,19 +348,18 @@ impl ComplyRailContract {
         env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         // Pending payments touching a suspended or revoked VASP are held (#44).
+        // Walk only this VASP's own sender/receiver index (#62) instead of every
+        // payment id in the system, so the cost scales with the VASP's own
+        // activity, not the global payment count (#163).
         if entry.status != VaspStatus::Active {
-            let payment_ids: soroban_sdk::Vec<BytesN<32>> = env.storage()
-                .instance()
-                .get(&symbol_short!("pay_ids"))
-                .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
-            for payment_id in payment_ids.iter() {
+            let sent_ids = Self::get_payments_by_vasp(env.clone(), vasp.clone(), true);
+            let received_ids = Self::get_payments_by_vasp(env.clone(), vasp.clone(), false);
+            for payment_id in sent_ids.iter().chain(received_ids.iter()) {
                 let mut payment: PaymentRecord = env.storage()
                     .persistent()
                     .get(&payment_id)
                     .expect("payment not found");
-                if payment.status == PaymentStatus::Pending
-                    && (payment.from_vasp == vasp || payment.to_vasp == vasp)
-                {
+                if payment.status == PaymentStatus::Pending {
                     payment.status = PaymentStatus::Held;
                     env.storage().persistent().set(&payment_id, &payment);
                     // Persistent entries expire unless extended, so every write keeps the record alive (#59).
@@ -668,6 +669,10 @@ impl ComplyRailContract {
 
         assert!(payment.status != PaymentStatus::Rejected, "payment already rejected");
         assert!(payment.status != PaymentStatus::Released, "cannot reject released payment");
+        // Reclaimed payments used to be stored as Rejected, which already blocked
+        // a second reject here; now that Reclaimed is its own status (#166), that
+        // protection must be kept explicit.
+        assert!(payment.status != PaymentStatus::Reclaimed, "payment already reclaimed");
 
         payment.status = PaymentStatus::Rejected;
         payment.resolved_at = Some(env.ledger().timestamp());
@@ -698,7 +703,8 @@ impl ComplyRailContract {
             "payment deadline has not passed"
         );
 
-        payment.status = PaymentStatus::Rejected;
+        // A reclaim is distinct from an admin rejection (#166).
+        payment.status = PaymentStatus::Reclaimed;
         payment.resolved_at = Some(env.ledger().timestamp());
 
         env.storage().persistent().set(&payment_id, &payment);
@@ -709,8 +715,8 @@ impl ComplyRailContract {
 
     /// Remove resolved payments from active storage (#66).
     ///
-    /// The admin lists the payment IDs. Only released or rejected payments are
-    /// removed. Returns how many payments were removed.
+    /// The admin lists the payment IDs. Only released, rejected, or reclaimed
+    /// (#166) payments are removed. Returns how many payments were removed.
     pub fn prune_resolved_payments(
         env: Env,
         caller: Address,
@@ -720,18 +726,50 @@ impl ComplyRailContract {
         Self::require_admin(&env, &caller);
 
         let mut pruned = 0u32;
+        let mut pruned_ids: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
         for payment_id in payment_ids.iter() {
             let Some(payment) = env.storage().persistent().get::<_, PaymentRecord>(&payment_id) else {
                 continue;
             };
-            if payment.status != PaymentStatus::Released && payment.status != PaymentStatus::Rejected {
+            if payment.status != PaymentStatus::Released
+                && payment.status != PaymentStatus::Rejected
+                && payment.status != PaymentStatus::Reclaimed
+            {
                 continue;
             }
 
             env.storage().persistent().remove(&payment_id);
+            // A pruned id must not linger in the sender/receiver index (#62),
+            // otherwise get_payments_by_vasp returns ids get_payment and
+            // get_payment_status can no longer resolve (#164).
+            Self::remove_from_index(&env, &payment.from_vasp, true, &payment_id);
+            Self::remove_from_index(&env, &payment.to_vasp, false, &payment_id);
+            pruned_ids.push_back(payment_id.clone());
             pruned += 1;
         }
+
+        if pruned > 0 {
+            // An audit signal distinguishing a deliberate prune from lost data
+            // (#66, #165). The id list is bounded by `payment_ids`, which the
+            // caller already paid to include in this same call, so echoing the
+            // subset that was actually pruned adds no new unbounded cost.
+            env.events().publish((symbol_short!("pay_prn"),), (caller, pruned_ids));
+        }
+
         pruned
+    }
+
+    /// Remove a payment id from a VASP's sender or receiver index (#62, #164).
+    fn remove_from_index(env: &Env, vasp: &Address, as_sender: bool, payment_id: &BytesN<32>) {
+        let key = (symbol_short!("pidx"), vasp.clone(), as_sender);
+        let Some(mut ids): Option<soroban_sdk::Vec<BytesN<32>>> = env.storage().persistent().get(&key) else {
+            return;
+        };
+        if let Some(idx) = ids.first_index_of(payment_id) {
+            ids.remove(idx);
+            env.storage().persistent().set(&key, &ids);
+            env.storage().persistent().extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        }
     }
 
     /// Add a payment to a VASP's sender or receiver index (#62).
