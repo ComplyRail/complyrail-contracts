@@ -29,6 +29,10 @@ In scope:
 - Authorization and access-control bypass
 - Storage key collisions that could corrupt VASP or payment records
 - Incorrect threshold evaluation that bypasses compliance gating
+- Tampering with the CI/release pipeline that could cause published or
+  deployed WASM to diverge from the reviewed source (see
+  [`docs/RELEASE.md`](docs/RELEASE.md) and the "Release and Deployment
+  Pipeline" section of [`THREAT_MODEL.md`](THREAT_MODEL.md))
 
 Out of scope:
 - Off-chain IVMS101 message handling (outside this repository)

@@ -8,17 +8,27 @@ Deploy the ComplyRail smart contracts to Stellar testnet or mainnet.
 
 **Using Docker (Recommended):**
 ```bash
-# Build the pinned build image (must match the tag used by deploy.sh)
+# Build the pinned build image (any local tag works; deploy.sh builds and
+# tags its own complyrail-build:<dockerfile-hash> image on demand)
 docker build -t complyrail-build:latest .
 
 # Build contract in Docker
 docker run --rm -v $(pwd):/workspace complyrail-build:latest
 ```
 
-The image name and tag are pinned to `complyrail-build:latest`; `deploy.sh` runs
-`docker run ... complyrail-build:latest`, so the image must be built locally (or
-pulled from the registry) before running the script. CI builds this image on every
-push to catch breakage.
+The image is defined by the `Dockerfile` and has no dependency on repository
+state: it installs the pinned Rust toolchain and Stellar CLI and runs the build
+against the mounted workspace. `deploy.sh` tags its own image with the
+SHA-256-derived hash of the `Dockerfile` (`complyrail-build:<hash>`) so a
+changed `Dockerfile` always triggers a rebuild; building `complyrail-build:latest`
+manually is only needed if you want to run the container yourself. CI builds
+this image on every push to catch breakage.
+
+The `.dockerignore` file at the repository root keeps the build context
+minimal: `.git`, `target/`, the CI reproducibility scratch directories, the
+`legacy/` tree, deployment records and secret-shaped local files (`.env*`,
+`*.pem`, `*.key`) are excluded, so they are never sent to or cached by the
+Docker daemon.
 
 **Or locally:**
 ```bash
@@ -54,7 +64,8 @@ The deployment scripts check the Stellar CLI version at startup and abort if
 ### 1. Build the Contract
 
 ```bash
-# Build the pinned image first (required by deploy.sh)
+# Build the build image first (optional; deploy.sh builds and tags its own
+# complyrail-build:<dockerfile-hash> image on demand)
 docker build -t complyrail-build:latest .
 
 # Docker build
@@ -239,6 +250,7 @@ stellar contract invoke \
   # For reproducible builds, see the Docker build instructions above (Prerequisites).
   ```
 - [ ] Confirm the deployed WASM SHA-256 matches the hash published in the release notes
+- [ ] Confirm the deployment follows the approvals and hash-verification chain in [`docs/RELEASE.md`](docs/RELEASE.md), including an independent rebuild of the tagged commit by a maintainer who did not author the release PR
 - [ ] Multi-sig setup for critical operations (recommended)
 - [ ] Audit contract code before mainnet
 - [ ] Use testnet for 7+ days to verify stability

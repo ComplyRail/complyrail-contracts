@@ -16,6 +16,9 @@ permissions:
 jobs:
   fuzz:
     runs-on: ubuntu-latest
+    # Bounded so a hung fuzz run cannot occupy a runner for the default
+    # six hours (#256).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master

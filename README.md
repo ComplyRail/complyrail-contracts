@@ -109,15 +109,37 @@ The `--locked` flag ensures the build uses exactly the dependency versions recor
 
 CI builds the contract **twice** from the same commit and compares the SHA-256 of the two resulting WASM artifacts. If the hashes differ, the build is not reproducible and CI fails. The verified SHA-256 is published in the release notes for each release, so you can compare it against the hash you compute locally with the procedure above. If the hashes match, the deployed WASM was built from the published source.
 
+## Release Process
+
+Releases are published by maintainers with write access only, from a green merge commit on `main`, and require a second maintainer to independently rebuild the tagged commit and confirm the published WASM SHA-256 before the release goes out. The full procedure — who may publish, which approvals are required, how tags are protected, and how to verify the source-to-on-chain hash chain — is documented in [`docs/RELEASE.md`](docs/RELEASE.md), and the associated risks are modelled in [`THREAT_MODEL.md`](THREAT_MODEL.md) under "Release and Deployment Pipeline".
+
+## Continuous Integration
+
+CI (`.github/workflows/ci.yml`) runs with read-only repository permissions and a per-job timeout. The jobs are:
+
+- **build / lint / lockfile** — compile and unit-test the crate, run clippy and rustfmt, and prove `Cargo.lock` is committed and current.
+- **reproducible-build** — builds the WASM twice from the same commit, compares the hashes, and publishes the `wasm-sha256` artifact used in release notes.
+- **wasm-size** — enforces the WASM size budget recorded in `.wasm-size-baseline`.
+- **docker-build** — proves the pinned build image still builds.
+- **sdk-version** — blocks `soroban-sdk` bumps that land without an `[sdk-bump]` marker in a commit message.
+- **shellcheck** — lints every shell script in the repository.
+- **smoke-test** — the *operational* smoke job. It starts a pinned Stellar quickstart container, waits for its RPC endpoint, and dry-runs `deploy.sh` and every supported `interact.sh` action. It validates script wiring, argument parsing and identity plumbing only; it does not build, deploy or invoke the contract.
+- **smoke** — the *authoritative end-to-end* smoke job. It builds the WASM from the current commit, deploys it to a fresh local Stellar network, and exercises the real contract through `interact.sh`: initialization, admin listing, VASP registration, threshold set/get, and payment submission with payment-id verification.
+
+The two smoke jobs are intentionally distinct: `smoke` is the source of truth for contract behavior on a local network, while `smoke-test` covers the scripts and their dry-run paths against the quickstart container. A nightly fuzz workflow (`.github/workflows/fuzz.yml`) additionally runs the payment-id uniqueness fuzz campaign.
+
 ## Docker Build
 
-`deploy.sh` runs the build inside a Docker image named `complyrail-build:latest`. The image name and tag are pinned, and `deploy.sh` builds the image automatically if it is not present locally, so you do not need to build it manually. To build it yourself:
+`deploy.sh` runs the build inside a Docker image named `complyrail-build:<hash>`, where `<hash>` is the first 12 hex characters of the SHA-256 of the `Dockerfile`, so a modified `Dockerfile` always triggers a rebuild instead of reusing a stale image. `deploy.sh` builds that image automatically if it is not present locally, so you do not normally need to build it yourself. To build an equivalent image manually:
 
 ```sh
 docker build -t complyrail-build:latest .
 ```
 
+The build context is trimmed by `.dockerignore`: `.git`, Rust build directories (`target`, `target-repro-*`), the `legacy/` tree, deployment records and secret-shaped local files (`.env*`, `*.pem`, `*.key`) are never sent to the Docker daemon. The image itself copies nothing from the context; it only runs the pinned toolchain against the mounted workspace.
+
 CI also verifies that this image builds successfully.
+
 
 ## VASP Public Key Format
 

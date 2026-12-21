@@ -1,0 +1,43 @@
+# Build context for the pinned Rust/Stellar build image (Dockerfile).
+# The image copies nothing from the context; it only runs cargo inside a
+# mounted workspace. These exclusions keep the context small and prevent
+# local state (.git history, build artifacts, secrets) from being sent to
+# and cached by the Docker daemon (#257).
+
+# Version control history and CI configuration: never needed to build.
+.git
+.gitignore
+.github
+
+# Rust build artifacts and CI reproducibility scratch directories.
+target
+target-repro-1
+target-repro-2
+
+# Historical code kept for reference only.
+legacy
+
+# Local deployment records and generated WASM hash files.
+deployments
+wasm-sha256.txt
+
+# Secrets and credentials: must never enter a build context.
+.env
+.env.*
+*.pem
+*.key
+*.secret
+.soroban
+
+# Local logs, fuzz output and coverage data.
+*.log
+fuzz-log.txt
+fuzz-failure.txt
+coverage
+
+# OS and editor noise.
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
