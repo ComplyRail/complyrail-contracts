@@ -1698,3 +1698,149 @@ fn test_remove_threshold_rejects_malformed_jurisdiction() {
     assert!(result.is_err());
 }
 
+// ---------------------------------------------------------------------------
+// #178: cap the maximum registration length
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_register_vasp_rejects_expiry_over_max() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    let result = client.try_register_vasp(
+        &admin,
+        &vasp,
+        &String::from_str(&env, "Test VASP"),
+        &String::from_str(&env, "US"),
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &Some(crate::MAX_EXPIRY_DAYS + 1),
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_register_vasp_accepts_expiry_at_max() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    register(&env, &client, &admin, &vasp, Some(crate::MAX_EXPIRY_DAYS));
+
+    assert_eq!(
+        client.get_vasp(&vasp).expires_at,
+        Some(START + crate::MAX_EXPIRY_DAYS * DAY)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #177: reject expiry_days of zero at VASP registration
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_register_vasp_rejects_zero_expiry_days() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    let result = client.try_register_vasp(
+        &admin,
+        &vasp,
+        &String::from_str(&env, "Test VASP"),
+        &String::from_str(&env, "US"),
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &Some(0u64),
+    );
+    assert!(result.is_err());
+}
+
+// ---------------------------------------------------------------------------
+// #175/#176: set_vasp_expiry_seconds
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_set_vasp_expiry_seconds_requires_admin() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    let non_admin = Address::generate(&env);
+    let result = client.try_set_vasp_expiry_seconds(&non_admin, &vasp, &DAY);
+    assert!(result.is_err());
+
+    // The vasp itself is not an admin either, and cannot call this on its own behalf.
+    let result = client.try_set_vasp_expiry_seconds(&vasp, &vasp, &DAY);
+    assert!(result.is_err());
+
+    // An admin succeeds.
+    client.set_vasp_expiry_seconds(&admin, &vasp, &DAY);
+    assert_eq!(client.get_vasp(&vasp).expires_at, Some(START + DAY));
+}
+
+#[test]
+fn test_set_vasp_expiry_seconds_payment_refused_after_expiry_passes() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    // Give the beneficiary VASP a short expiry, then move past it.
+    client.set_vasp_expiry_seconds(&admin, &p.to_vasp, &DAY);
+    env.ledger().set_timestamp(START + DAY + 1);
+
+    let message_hash = BytesN::from_array(&env, &[1u8; 32]);
+    let ivms_version = String::from_str(&env, "1.0");
+    let result = client.try_submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &ivms_version);
+    assert!(result.is_err());
+
+    // Confirm it would have succeeded before the new expiry passed.
+    let payment = client.get_payment(&p.payment_id).unwrap();
+    assert_eq!(payment.status, PaymentStatus::Pending);
+}
+
+#[test]
+fn test_set_vasp_expiry_seconds_zero_leaves_registration_unchanged() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &0u64);
+    assert!(result.is_err());
+    // The registration must stay unlimited; a rejected call must not partially apply.
+    assert_eq!(client.get_vasp(&vasp).expires_at, None);
+}
+
+#[test]
+fn test_set_vasp_expiry_seconds_rejects_overflow() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &u64::MAX);
+    assert!(result.is_err());
+    assert_eq!(client.get_vasp(&vasp).expires_at, None);
+}
+
+#[test]
+fn test_set_vasp_expiry_seconds_event_contains_old_and_new_expiry() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, Some(30));
+    let old_expires_at: Option<u64> = client.get_vasp(&vasp).expires_at;
+
+    client.set_vasp_expiry_seconds(&admin, &vasp, &DAY);
+    // Read events before any further client call (env.events().all() only reports the last invocation).
+    let all_events = env.events().all();
+    let (_, topics, data) = all_events.last().unwrap();
+    let new_expires_at: u64 = client.get_vasp(&vasp).expires_at.unwrap();
+
+    let expected_topic = soroban_sdk::Symbol::new(&env, "vasp_exp");
+    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+        .expect("topic must be a Symbol");
+    assert_eq!(got_topic, expected_topic);
+
+    let (evt_vasp, evt_old, evt_new): (Address, Option<u64>, u64) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+
+    assert_eq!(evt_vasp, vasp);
+    assert_eq!(evt_old, old_expires_at);
+    assert_eq!(evt_old, Some(START + 30 * DAY));
+    assert_eq!(evt_new, new_expires_at);
+    assert_eq!(evt_new, START + DAY);
+}
+

@@ -144,6 +144,27 @@ data:  (GCYYY..., GADMIN..., Some(1_750_000_000), Some(1_750_864_000))
 
 ---
 
+### `vasp_exp`
+
+Emitted when a VASP's expiry is set directly to a given number of seconds from now.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| topic | `(Symbol("vasp_exp"),)` | |
+| data[0] | `Address` | The VASP address whose expiry was set |
+| data[1] | `Option<u64>` | The expiry timestamp (Unix seconds) **before** the call, or `None` for a previously-unlimited registration |
+| data[2] | `u64` | The expiry timestamp (Unix seconds) **after** the call |
+
+**Example:**
+```
+topic: ["vasp_exp"]
+data:  (GCYYY..., None, 1_750_864_000)
+```
+
+**Trigger:** `set_vasp_expiry_seconds(caller, vasp, expires_in_seconds)` — requires `caller` to be an admin. The VASP entry must already exist. `expires_in_seconds` must be positive and must not overflow the ledger timestamp when added to it (#176). The old and new expiry values let an indexer update its state without an extra `get_vasp` call (#175), matching `vasp_renew`'s convention (#16).
+
+---
+
 ### `vasp_upd`
 
 Emitted when a VASP's status is changed.
