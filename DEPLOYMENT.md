@@ -168,17 +168,30 @@ export SIGNER=alice
 
 ### Register a VASP
 
+`register_vasp` requires six arguments: `caller` (the admin signing the call),
+`vasp` (the VASP's Stellar address), `name`, `jurisdiction` (ISO 3166-1 alpha-2),
+`public_key` (the VASP's 32-byte ed25519 key as a hex string), and `expiry_days`
+(pass `null` for no expiry).
+
 ```bash
 stellar contract invoke \
   --id $CONTRACT_ID \
   --source $SIGNER \
   --network testnet \
   -- register_vasp \
-  --vasp_address "GXXXXXXX..." \
-  --jurisdiction "US"
+  --caller "GXXXXXXX..." \
+  --vasp "GCYYYYYYY..." \
+  --name "Example VASP" \
+  --jurisdiction "US" \
+  --public_key "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" \
+  --expiry_days null
 ```
 
 ### Submit a Payment
+
+`submit_payment` requires five arguments: `from_vasp`, `to_vasp`, `beneficiary`
+(the end-user address receiving funds), `asset` (the asset contract address), and
+`amount` (in the asset's smallest unit). There is no `data_hash` parameter.
 
 ```bash
 stellar contract invoke \
@@ -187,10 +200,10 @@ stellar contract invoke \
   --network testnet \
   -- submit_payment \
   --from_vasp "GXXXXXXX..." \
-  --to_vasp "GYYYYYYY..." \
-  --amount "1000" \
-  --asset "GXXXXXXX..." \
-  --data_hash "abc123..."
+  --to_vasp "GCYYYYYYY..." \
+  --beneficiary "GBZZZZZZZ..." \
+  --asset "GDAAAAAAAAA..." \
+  --amount "1000"
 ```
 
 ### Check Payment Status
@@ -213,8 +226,8 @@ stellar contract invoke \
 - `reject_payment(payment_id, reason)` - Reject payment
 
 ### User Functions
-- `register_vasp(address, jurisdiction)` - Register VASP
-- `submit_payment(from, to, amount, asset, data_hash)` - Submit payment
+- `register_vasp(caller, vasp, name, jurisdiction, public_key, expiry_days)` - Register VASP
+- `submit_payment(from_vasp, to_vasp, beneficiary, asset, amount)` - Submit payment
 - `submit_attestation(payment_id, ivms_hash)` - Submit IVMS101 attestation
 
 ### Query Functions
