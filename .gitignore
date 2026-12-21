@@ -27,3 +27,5 @@ tests/snapshots/
 src/snapshots/
 *.snap
 *.snap.new
+**/__snapshots__/
+test_snapshots/

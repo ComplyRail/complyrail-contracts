@@ -18,3 +18,15 @@
 
 # CI/CD workflows and repository configuration
 /.github/ @complyrail/maintainers
+
+# Dependency manifests and build configuration
+# NOTE: Branch protection must require code-owner review for these rules to
+# be enforced (Repository Settings → Branches → Require review from Code Owners).
+/Cargo.toml @complyrail/maintainers
+/Cargo.lock @complyrail/maintainers
+/Dockerfile @complyrail/maintainers
+/.wasm-size-baseline @complyrail/maintainers
+
+# Deployment records and legacy code
+/deployments/ @complyrail/maintainers
+/legacy/ @complyrail/maintainers

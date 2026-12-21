@@ -104,8 +104,10 @@ if [ "$NETWORK" = "public" ]; then
   fi
   echo ""
 fi
-# Pinned build image name and tag
-IMAGE="complyrail-build:latest"
+# Tag the build image with the SHA256 of the Dockerfile so a changed
+# Dockerfile always triggers a rebuild instead of reusing a stale image.
+DOCKERFILE_HASH=$(sha256sum Dockerfile | cut -c1-12)
+IMAGE="complyrail-build:${DOCKERFILE_HASH}"
 
 # Build contract
 echo "📦 Building contract..."
@@ -114,7 +116,7 @@ if command -v docker &> /dev/null; then
     echo "🐳 Build image $IMAGE not found locally, building it..."
     run docker build -t "$IMAGE" .
   fi
-  run docker run --rm -v "$(pwd)":/workspace "$IMAGE"
+  run docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)":/workspace "$IMAGE"
 elif command -v cargo &> /dev/null; then
   run cargo build --release --target wasm32v1-none
 else
