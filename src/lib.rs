@@ -38,6 +38,8 @@ pub const VERSION: &str = "2.0.0";
 const LEDGER_TTL_THRESHOLD: u32 = 100_000;
 /// Extend a record to this many ledgers from now (#59).
 const LEDGER_TTL_EXTEND: u32 = 500_000;
+/// Upper bound on a release/reject resolution reason, in bytes (#40, #172).
+const MAX_REASON_LEN: u32 = 256;
 
 #[contract]
 pub struct ComplyRailContract;
@@ -290,6 +292,10 @@ impl ComplyRailContract {
 
         let mut entry: VaspEntry = env.storage().persistent().get(&vasp).expect("vasp not found");
 
+        // A suspended or revoked VASP must not be able to extend its own
+        // expiry while its status stays non-Active (#173).
+        assert!(entry.status == VaspStatus::Active, "vasp not active");
+
         // Capture the expiry before mutation so we can include it in the event (#16).
         let old_expires_at = entry.expires_at;
 
@@ -325,8 +331,16 @@ impl ComplyRailContract {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
+        // Zero would expire the vasp immediately, which is never a useful call (#174).
+        assert!(expires_in_seconds > 0, "expires_in_seconds must be positive");
+
         let mut entry: VaspEntry = env.storage().persistent().get(&vasp).expect("vasp not found");
-        entry.expires_at = Some(env.ledger().timestamp() + expires_in_seconds);
+        let new_expiry = env
+            .ledger()
+            .timestamp()
+            .checked_add(expires_in_seconds)
+            .expect("expires_in_seconds overflow");
+        entry.expires_at = Some(new_expiry);
         entry.updated_at = env.ledger().timestamp();
 
         env.storage().persistent().set(&vasp, &entry);
@@ -649,6 +663,18 @@ impl ComplyRailContract {
         // An existing attestation is never overwritten (#35).
         assert!(payment.attestation_hash.is_none(), "payment already attested");
 
+        // The same IVMS101 message must not cover two different payments (#171).
+        let hash_key = (symbol_short!("att_hash"), message_hash.clone());
+        if let Some(existing_payment_id) = env
+            .storage()
+            .persistent()
+            .get::<_, BytesN<32>>(&hash_key)
+        {
+            assert!(existing_payment_id == payment_id, "message_hash already used by another payment");
+        }
+        env.storage().persistent().set(&hash_key, &payment_id);
+        env.storage().persistent().extend_ttl(&hash_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+
         payment.status = PaymentStatus::Released;
         payment.attestation_hash = Some(message_hash.clone());
         payment.ivms_version = Some(ivms_version.clone());
@@ -699,6 +725,10 @@ impl ComplyRailContract {
             assert!(env.ledger().timestamp() < expires, "from_vasp registration expired");
         }
 
+        // A reason must be present and bounded, same as reject_payment (#172).
+        assert!(reason.len() > 0, "reason must not be empty");
+        assert!(reason.len() <= MAX_REASON_LEN, "reason too long");
+
         payment.status = PaymentStatus::Released;
         payment.resolved_at = Some(env.ledger().timestamp());
         payment.resolution_reason = Some(reason.clone());
@@ -727,6 +757,10 @@ impl ComplyRailContract {
         // a second reject here; now that Reclaimed is its own status (#166), that
         // protection must be kept explicit.
         assert!(payment.status != PaymentStatus::Reclaimed, "payment already reclaimed");
+
+        // A reason must be present and bounded, same as release_payment (#40, #172).
+        assert!(reason.len() > 0, "reason must not be empty");
+        assert!(reason.len() <= MAX_REASON_LEN, "reason too long");
 
         payment.status = PaymentStatus::Rejected;
         payment.resolved_at = Some(env.ledger().timestamp());
