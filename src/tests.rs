@@ -171,6 +171,80 @@ fn test_reject_payment() {
 }
 
 // ---------------------------------------------------------------------------
+// get_payment_status (#251): status and resolved_at per outcome, without the
+// full record, plus the unknown-id None case.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_get_payment_status_pending_has_no_resolved_at() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    assert_eq!(
+        client.get_payment_status(&p.payment_id),
+        Some((PaymentStatus::Pending, None))
+    );
+}
+
+#[test]
+fn test_get_payment_status_released_by_attestation() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    // resolved_at for an attestation release is the submit-time timestamp,
+    // since the test env advances no ledger time between the two calls.
+    client.submit_attestation(
+        &p.to_vasp,
+        &p.payment_id,
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &String::from_str(&env, "1.0"),
+    );
+
+    assert_eq!(
+        client.get_payment_status(&p.payment_id),
+        Some((PaymentStatus::Released, Some(START)))
+    );
+}
+
+#[test]
+fn test_get_payment_status_released_by_admin() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let released_at = START + DAY;
+    env.ledger().set_timestamp(released_at);
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "Manual override"));
+
+    assert_eq!(
+        client.get_payment_status(&p.payment_id),
+        Some((PaymentStatus::Released, Some(released_at)))
+    );
+}
+
+#[test]
+fn test_get_payment_status_rejected_by_admin() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    let resolved_at = START + DAY;
+    env.ledger().set_timestamp(resolved_at);
+    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "Compliance check failed"));
+
+    assert_eq!(
+        client.get_payment_status(&p.payment_id),
+        Some((PaymentStatus::Rejected, Some(resolved_at)))
+    );
+}
+
+#[test]
+fn test_get_payment_status_unknown_id_is_none() {
+    let (env, client, _admin) = setup();
+    let unknown_id = BytesN::from_array(&env, &[9u8; 32]);
+
+    assert_eq!(client.get_payment_status(&unknown_id), None);
+}
+
+// ---------------------------------------------------------------------------
 // Re-registration of an existing VASP
 // ---------------------------------------------------------------------------
 
