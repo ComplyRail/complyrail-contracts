@@ -58,3 +58,19 @@ coverage/
 
 # Logs
 logs/
+
+# Rust
+
+# IDE
+
+# OS
+
+# Soroban
+
+# Test snapshots and artifacts
+
+# Editor swap files
+*.orig
+
+# Legacy directory (deleted)
+legacy/

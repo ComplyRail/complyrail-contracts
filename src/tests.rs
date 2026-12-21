@@ -945,3 +945,197 @@ fn test_update_vasp_status_scales_with_own_payments_not_total() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// prune_resolved_payments (#193)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_prune_only_admin_can_call() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    // Release the payment so it's prunable.
+    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "ok"));
+
+    let outsider = Address::generate(&env);
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p.payment_id.clone());
+
+    let result = client.try_prune_resolved_payments(&outsider, &ids);
+    assert!(result.is_err(), "non-admin must not be able to call prune_resolved_payments");
+
+    // Payment must still be there.
+    assert!(client.get_payment(&p.payment_id).is_some());
+}
+
+#[test]
+fn test_prune_pending_payment_not_removed() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+
+    // The payment is Pending — pruning should skip it and return 0.
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p.payment_id.clone());
+
+    let pruned = client.prune_resolved_payments(&admin, &ids);
+    assert_eq!(pruned, 0, "pending payment must not be pruned");
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
+}
+
+#[test]
+fn test_prune_released_and_rejected_payments_removed() {
+    let (env, client, admin) = setup();
+
+    // Two pending payments.
+    let p1 = pending_payment(&env, &client, &admin);
+    let p2 = pending_payment(&env, &client, &admin);
+
+    // Resolve them differently.
+    client.release_payment(&admin, &p1.payment_id, &String::from_str(&env, "ok"));
+    client.reject_payment(&admin, &p2.payment_id, &String::from_str(&env, "rejected"));
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p1.payment_id.clone());
+    ids.push_back(p2.payment_id.clone());
+
+    let pruned = client.prune_resolved_payments(&admin, &ids);
+    assert_eq!(pruned, 2, "both resolved payments must be pruned");
+
+    assert!(
+        client.get_payment(&p1.payment_id).is_none(),
+        "released payment must no longer be retrievable"
+    );
+    assert!(
+        client.get_payment(&p2.payment_id).is_none(),
+        "rejected payment must no longer be retrievable"
+    );
+}
+
+#[test]
+fn test_prune_index_consistency_after_pruning() {
+    let (env, client, admin) = setup();
+
+    // Submit three payments above threshold: release two, leave one pending.
+    let p1 = pending_payment(&env, &client, &admin);
+    let p2 = pending_payment(&env, &client, &admin);
+    let p3 = pending_payment(&env, &client, &admin);
+
+    client.release_payment(&admin, &p1.payment_id, &String::from_str(&env, "ok"));
+    client.release_payment(&admin, &p2.payment_id, &String::from_str(&env, "ok"));
+    // p3 stays Pending.
+
+    // The counter reflects all submitted payments before any pruning.
+    let count_before = client.get_payment_count();
+    assert_eq!(count_before, 3);
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    ids.push_back(p1.payment_id.clone());
+    ids.push_back(p2.payment_id.clone());
+
+    let pruned = client.prune_resolved_payments(&admin, &ids);
+    assert_eq!(pruned, 2);
+
+    // The payment counter is not decremented by pruning — it reflects total
+    // submissions ever made, not currently stored payments.
+    assert_eq!(
+        client.get_payment_count(),
+        count_before,
+        "get_payment_count must not change after pruning"
+    );
+
+    // Pruned IDs are gone from storage.
+    assert!(client.get_payment(&p1.payment_id).is_none());
+    assert!(client.get_payment(&p2.payment_id).is_none());
+
+    // The still-pending payment is unaffected.
+    assert_eq!(
+        client.get_payment(&p3.payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scale test: suspend VASP with many payments (#194)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_suspend_vasp_with_many_payments_at_scale() {
+    let (env, client, admin) = setup();
+
+    let vasp_count = 10usize;
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    // Register 10 VASPs.
+    let vasps: std::vec::Vec<Address> = (0..vasp_count)
+        .map(|_| {
+            let v = Address::generate(&env);
+            register(&env, &client, &admin, &v, None);
+            v
+        })
+        .collect();
+
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    // Submit 300 payments round-robin, all above threshold (all Pending).
+    let mut payment_ids: std::vec::Vec<BytesN<32>> = std::vec::Vec::new();
+    for i in 0..300u32 {
+        let from_idx = (i as usize) % vasp_count;
+        let to_idx = (from_idx + 1) % vasp_count;
+        let id = client.submit_payment(
+            &vasps[from_idx],
+            &vasps[to_idx],
+            &beneficiary,
+            &asset,
+            &(THRESHOLD * 2),
+        );
+        payment_ids.push(id);
+    }
+
+    // Suspend VASP at index 0.
+    let target = &vasps[0];
+    client.update_vasp_status(&admin, target, &VaspStatus::Suspended);
+
+    // Payments involving vasps[0] (as sender or receiver) must be Held.
+    // Payments not involving vasps[0] must remain Pending.
+    //
+    // Round-robin pattern: from i%10 to (i+1)%10.
+    // vasps[0] is a sender when i%10 == 0  (i = 0, 10, 20, ..., 290 → 30 payments).
+    // vasps[0] is a receiver when (i%10 + 1) % 10 == 0, i.e. i%10 == 9
+    //   (i = 9, 19, 29, ..., 299 → 30 payments).
+    // Some payments may overlap if 0 were both sender and receiver, but with
+    // 10 VASPs that cannot happen in one step.
+
+    let sent_by_target = client.get_payments_by_vasp(target, &true);
+    let received_by_target = client.get_payments_by_vasp(target, &false);
+
+    for id in sent_by_target.iter() {
+        let payment = client.get_payment(&id).expect("payment must exist");
+        assert_eq!(
+            payment.status,
+            PaymentStatus::Held,
+            "payment sent by suspended VASP must be Held"
+        );
+    }
+
+    for id in received_by_target.iter() {
+        let payment = client.get_payment(&id).expect("payment must exist");
+        assert_eq!(
+            payment.status,
+            PaymentStatus::Held,
+            "payment received by suspended VASP must be Held"
+        );
+    }
+
+    // Verify a payment that does not involve vasps[0] is still Pending.
+    // Payment at index 1: from vasps[1] to vasps[2] — neither is vasps[0].
+    let unrelated = &payment_ids[1];
+    assert_eq!(
+        client.get_payment(unrelated).unwrap().status,
+        PaymentStatus::Pending,
+        "payment not involving the suspended VASP must remain Pending"
+    );
+}
