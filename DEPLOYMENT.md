@@ -45,9 +45,10 @@ Or use existing secret key:
 stellar keys add alice --secret-key SXXX...
 ```
 
-The deployment scripts check the Stellar CLI version at startup and abort if
-`stellar` is not installed or too old. Upgrade with
-`cargo install --locked stellar-cli --force` if the check fails.
+The deployment scripts check that the `stellar` binary is installed and abort
+if it is not found. They do not check the version. If you need a specific
+version, install it with
+`cargo install --locked stellar-cli --version 22.8.1 --force`.
 
 ## Deployment Steps
 
@@ -174,8 +175,12 @@ stellar contract invoke \
   --source $SIGNER \
   --network testnet \
   -- register_vasp \
-  --vasp_address "GXXXXXXX..." \
-  --jurisdiction "US"
+  --caller "$SIGNER_ADDRESS" \
+  --vasp "GXXXXXXX..." \
+  --name "Acme Corp" \
+  --jurisdiction "US" \
+  --public_key "aabbccdd..." \
+  --expiry_days 365
 ```
 
 ### Submit a Payment
@@ -188,12 +193,15 @@ stellar contract invoke \
   -- submit_payment \
   --from_vasp "GXXXXXXX..." \
   --to_vasp "GYYYYYYY..." \
-  --amount "1000" \
-  --asset "GXXXXXXX..." \
-  --data_hash "abc123..."
+  --beneficiary "GZZZZZZZ..." \
+  --asset "CXXXXXXX..." \
+  --amount "1000"
 ```
 
 ### Check Payment Status
+
+Payment IDs are 32-byte values returned by `submit_payment` as a hex string.
+Pass the hex string exactly as returned — do not use a human-readable label.
 
 ```bash
 stellar contract invoke \
@@ -201,26 +209,26 @@ stellar contract invoke \
   --source $SIGNER \
   --network testnet \
   -- get_payment_status \
-  --payment_id "payment_123"
+  --payment_id "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
 ```
 
 ## Contract Functions
 
 ### Admin Functions
-- `initialize(admin: Address)` - Set the contract admin
-- `set_threshold(asset, jurisdiction, amount)` - Set compliance threshold
-- `release_payment(payment_id)` - Approve payment
-- `reject_payment(payment_id, reason)` - Reject payment
+- `initialize(admin: Address)` — Set the contract admin
+- `set_threshold(caller, asset, jurisdiction, amount)` — Set compliance threshold
+- `release_payment(caller, payment_id, reason)` — Release a pending or held payment
+- `reject_payment(caller, payment_id, reason)` — Reject a payment
 
 ### User Functions
-- `register_vasp(address, jurisdiction)` - Register VASP
-- `submit_payment(from, to, amount, asset, data_hash)` - Submit payment
-- `submit_attestation(payment_id, ivms_hash)` - Submit IVMS101 attestation
+- `register_vasp(caller, vasp, name, jurisdiction, public_key, expiry_days)` — Register a VASP
+- `submit_payment(from_vasp, to_vasp, beneficiary, asset, amount)` — Submit a payment
+- `submit_attestation(caller_vasp, payment_id, message_hash, ivms_version)` — Submit IVMS101 attestation
 
 ### Query Functions
-- `get_vasp_status(address)` - Get VASP details
-- `get_payment_status(id)` - Get payment details
-- `get_threshold(asset, jurisdiction)` - Get threshold for asset/jurisdiction
+- `get_vasp(vasp: Address)` — Get the full VASP registry entry
+- `get_payment_status(payment_id)` — Get payment status and resolution timestamp
+- `get_threshold(asset, jurisdiction)` — Get threshold for an asset/jurisdiction pair
 
 ## Security Checklist
 
@@ -270,7 +278,12 @@ The ComplyRail contract is **not upgradeable**. There is no on-chain upgrade fun
 Because the contract cannot be patched in place, the recovery path is a full migration to a new contract:
 
 1. **Deploy a fixed contract** following the deployment steps above.
-2. **Pause new payments** in the old contract by removing registered VASPs or by stopping the off-chain systems that call it (there is no on-chain pause function).
+2. **Freeze the old contract** to stop new payments from entering it. Any admin
+   calls `set_registry_frozen` to do this — when `min_appr` is 1 the freeze
+   takes effect immediately; when `min_appr > 1` a proposal is opened and must
+   collect the required number of admin approvals before it executes. While
+   frozen, `submit_payment` is rejected; in-flight payments can still be
+   attested, released, or rejected normally.
 3. **Identify in-flight payments** that are still `Pending` in the old contract:
    ```bash
    # Inspect individual payment IDs to find any that remain pending
@@ -289,8 +302,12 @@ Because the contract cannot be patched in place, the recovery path is a full mig
      --source alice \
      --network public \
      -- register_vasp \
-     --vasp_address "<address>" \
-     --jurisdiction "<code>"
+     --caller "<admin_address>" \
+     --vasp "<vasp_address>" \
+     --name "<name>" \
+     --jurisdiction "<code>" \
+     --public_key "<32-byte hex>" \
+     --expiry_days "<days>"
    ```
 6. **Update all integrations** (SDKs, apps, off-chain services) to point to the new contract ID.
 7. **Communicate the migration** to all VASP operators and downstream consumers before switching over.
