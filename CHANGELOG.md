@@ -9,10 +9,14 @@ All notable changes to this project are documented here.
 - The smoke job derives the VASP ed25519 public keys from account strkeys without printing or referencing secret material.
 - The smoke job exports the right `SIGNER` identity per step and passes interact.sh its positional arguments in the order it parses.
 - The `smoke-test` job dry-runs only actions interact.sh actually supports, with valid placeholder strkeys.
+- `deploy.sh` and `interact.sh` now reject unknown flags instead of treating them as positional arguments, and `interact.sh` rejects extra positional arguments and unknown actions, so a misspelled flag such as `--dryrun` fails instead of running the action live (#252).
 
 ### Added
 - Scheduled payment-id fuzz workflow (`.github/workflows/fuzz.yml`) that runs the fuzz test nightly and uploads failure artifacts (seed, iteration count, failing iteration).
 - `interact.sh` accepts a `local` network (quickstart standalone RPC/passphrase) and a new `initialize` action, and prints the payment id on submission.
+- Tag-triggered release workflow (`.github/workflows/release.yml`): pushing a `vX.Y.Z` tag builds the WASM twice, fails unless both SHA-256 hashes match, and creates a GitHub release carrying the WASM and `wasm-sha256.txt` with the verified hash in the notes (#254).
+- bats behaviour tests (`tests/scripts_test.bats`) for `deploy.sh` and `interact.sh`, covering argument parsing, mainnet gating and dry-run output; they run in the CI lint job alongside shellcheck (#253).
+- Tests for `get_payment_status`: status and `resolved_at` after submit, attestation release, admin release and admin reject, plus the unknown-id `None` case (#251).
 
 ### Changed
 - `index_payment`'s per-VASP payment index is now stored in fixed-size pages plus a count, instead of one Vec that was read and rewritten in full on every payment (#187). `get_payments_by_vasp` keeps its exact prior signature and behavior.

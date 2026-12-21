@@ -69,8 +69,7 @@ Output: `target/wasm32v1-none/release/complyrail_contracts.wasm`
 ### 1a. Reproducible Build Verification
 
 Builds of the same commit must produce byte-identical WASM. CI builds the contract
-twice and compares the SHA-256 of both artifacts; the resulting hash is published in
-the release notes.
+twice and compares the SHA-256 of both artifacts.
 
 To verify locally:
 
@@ -96,6 +95,24 @@ sha256sum /tmp/deployed.wasm
 
 # Compare with the hash published in the release notes for the same commit
 ```
+
+### 1b. Release Publishing
+
+The verified hash is published by `.github/workflows/release.yml`, not by hand.
+Pushing a version tag (`vX.Y.Z`, optionally with a pre-release suffix) triggers a
+workflow that builds the WASM twice from that commit, fails if the two SHA-256
+hashes differ, and then creates a GitHub release for the tag with the WASM and a
+`wasm-sha256.txt` checksum file attached. The release notes carry the hash, the
+build commit and the artifact size, so the comparison step above always has a
+published value to compare against.
+
+```bash
+git tag -a v1.2.3 -m "ComplyRail Contracts 1.2.3"
+git push origin v1.2.3
+```
+
+The workflow refuses non-semver tags and refuses to overwrite an existing
+release, so a published hash is never replaced silently.
 
 ### 2. Deploy to Testnet
 
