@@ -10,6 +10,12 @@ MAINNET_FLAG=false
 FORCE=false
 POSITIONAL=()
 
+usage() {
+  echo "Usage: ./deploy.sh [testnet|public] [account_name] [--mainnet] [--dry-run] [--yes] [--force]"
+}
+
+# Unknown flags are rejected (#252): a misspelled flag used to fall through to
+# the positional list and silently change nothing, so the deploy still ran.
 for arg in "$@"; do
   case "$arg" in
     --dry-run)
@@ -24,11 +30,24 @@ for arg in "$@"; do
     --force)
       FORCE=true
       ;;
+    -*)
+      echo "❌ Error: unknown flag '$arg'"
+      usage
+      exit 1
+      ;;
     *)
       POSITIONAL+=("$arg")
       ;;
   esac
 done
+
+# Only the network and the account name are positional (#252); anything more
+# is a mistake and must fail instead of being silently ignored.
+if [ "${#POSITIONAL[@]}" -gt 2 ]; then
+  echo "❌ Error: too many positional arguments (expected at most a network and an account name)."
+  usage
+  exit 1
+fi
 
 NETWORK="${POSITIONAL[0]:-testnet}"
 ACCOUNT="${POSITIONAL[1]:-alice}"
@@ -36,7 +55,7 @@ ACCOUNT="${POSITIONAL[1]:-alice}"
 # Fail closed: only testnet or public are accepted
 if [ "$NETWORK" != "testnet" ] && [ "$NETWORK" != "public" ]; then
   echo "❌ Error: Unknown network '$NETWORK'."
-  echo "Usage: ./deploy.sh [testnet|public] [account_name] [--mainnet] [--dry-run] [--yes] [--force]"
+  usage
   exit 1
 fi
 
