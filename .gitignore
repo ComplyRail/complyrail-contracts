@@ -59,13 +59,9 @@ coverage/
 # Logs
 logs/
 
-# Rust
 
-# IDE
 
-# OS
 
-# Soroban
 
 # Test snapshots and artifacts
 
@@ -74,3 +70,21 @@ logs/
 
 # Legacy directory (deleted)
 legacy/
+
+
+
+
+
+__snapshots__/
+
+# Environment / secrets
+
+# Compiled WASM artifacts (reproduced by build)
+*.wasm
+
+# Fuzz corpus and artifacts
+fuzz/corpus/
+fuzz/artifacts/
+
+# Misc editor / tool output
+*.bak
