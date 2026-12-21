@@ -16,6 +16,7 @@ use soroban_sdk::{
     symbol_short, testutils::Address as _, xdr::ToXdr, Address, Bytes, BytesN, Env, String,
 };
 use std::collections::HashSet;
+use std::println;
 
 const DEFAULT_ITERATIONS: u32 = 256;
 const SEED: u64 = 0x5EED_C0FF_EE15_D00D;
