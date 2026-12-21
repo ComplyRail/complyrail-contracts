@@ -5,12 +5,19 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Fixed
+- `EVENT_SCHEMA.md`'s `pay_sub` trigger now matches the code and README: with no threshold configured the payment stays `Pending` (fail-closed); only an explicitly configured threshold below the payment amount auto-releases it (#227). `SCHEMA.md`'s reconciled threshold row states the same rule explicitly.
+- Corrected `EVENT_SCHEMA.md`'s payload/trigger entries for `adm_add`, `vasp_reg`, `vasp_upd`, `thr_set`, `pay_sub`, `att_sub`, `pay_rel`, and `pay_rej` to match what `src/lib.rs` actually publishes, and documented the previously missing `init`, `frozen`, and `thr_del` events (#228, #229).
+- Regenerated `EVENT_SCHEMA.md`'s panic-message table from `src/lib.rs`: it now contains every `assert!`/`panic!`/`expect` message the contract emits (including the 16+ previously missing rows) and no longer lists messages the code does not emit (`"payment already released"`, `"vasp not found"` on `submit_attestation`) (#230).
+- `README.md`'s threshold-jurisdiction section now states the rule the code implements (the beneficiary VASP's jurisdiction), and its "partial event coverage" limitation entry has been replaced with a pointer to the now-complete, CI-checked `EVENT_SCHEMA.md`.
+- Fixed a misleading comment in `src/tests.rs`: a payment submitted with no threshold configured stays `Pending` (fail-closed), and the test now asserts that status instead of only the amount (#227).
 - CI smoke job now builds the wasm32v1-none artifact before deploying it, deploys the exact artifact path, and asserts each step's output (admin address, VASP registration, threshold value, payment id).
 - The smoke job derives the VASP ed25519 public keys from account strkeys without printing or referencing secret material.
 - The smoke job exports the right `SIGNER` identity per step and passes interact.sh its positional arguments in the order it parses.
 - The `smoke-test` job dry-runs only actions interact.sh actually supports, with valid placeholder strkeys.
 
 ### Added
+- CI job `event-schema` running `tests/event_schema_check.sh`, which compares `src/lib.rs` with `EVENT_SCHEMA.md` in both directions for panic messages and event topics, so the schema can no longer drift from the code (#228, #229, #230).
+- Event payload-shape tests in `src/tests.rs` for `init`, `adm_add`, `frozen`, `vasp_reg`, `vasp_upd`, `thr_set`, `thr_del`, `pay_sub`, `pay_rel`, `pay_rej` (including the Held-payment reject path), complementing the existing `att_sub`, `vasp_renew`, `vasp_exp`, `pay_rec`, `pay_prn`, and auto-release `pay_rel` payload tests (#228, #229).
 - Scheduled payment-id fuzz workflow (`.github/workflows/fuzz.yml`) that runs the fuzz test nightly and uploads failure artifacts (seed, iteration count, failing iteration).
 - `interact.sh` accepts a `local` network (quickstart standalone RPC/passphrase) and a new `initialize` action, and prints the payment id on submission.
 

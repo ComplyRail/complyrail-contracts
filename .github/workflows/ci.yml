@@ -257,6 +257,16 @@ jobs:
           echo "::error::soroban-sdk lock entry changed without an [sdk-bump] marker in any commit message between base and head."
           exit 1
 
+  event-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check EVENT_SCHEMA.md against src/lib.rs
+        # Fails when src/lib.rs emits a panic message or publishes an event
+        # topic that EVENT_SCHEMA.md does not document, and vice versa
+        # (#228-#230).
+        run: bash tests/event_schema_check.sh
+
   shellcheck:
     runs-on: ubuntu-latest
     steps:
