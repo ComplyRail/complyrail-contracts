@@ -860,12 +860,13 @@ fn test_pruning_emits_pay_prn_event_with_admin_and_pruned_ids() {
     let (_, topics, data) = all_events.last().unwrap();
 
     let expected_topic = soroban_sdk::Symbol::new(&env, "pay_prn");
-    let got_topic = soroban_sdk::Symbol::try_from_val(&env, topics.first().unwrap())
+    let got_topic: soroban_sdk::Symbol =
+        soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
         .expect("topic must be a Symbol");
     assert_eq!(got_topic, expected_topic);
 
     let (evt_admin, evt_ids): (Address, soroban_sdk::Vec<BytesN<32>>) =
-        soroban_sdk::TryFromVal::try_from_val(&env, data).expect("event data must decode");
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
 
     assert_eq!(evt_admin, admin);
     assert_eq!(evt_ids.len(), 1);
