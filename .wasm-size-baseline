@@ -9,8 +9,13 @@
 #
 # To update after an intentional size change:
 #   1. Build the contract: `cargo build --release --target wasm32v1-none`
-#   2. Record the new artifact size in bytes.
-#   3. Update the value below (optionally add a small headroom margin).
+#   2. Find the artifact at: target/wasm32v1-none/release/complyrail_contracts.wasm
+#   3. Record its size in bytes below (optionally add a small headroom margin).
+#
+# This target matches the CI `wasm-size` job and the `deploy.sh` build step,
+# both of which use `--target wasm32v1-none`. Using a different target (e.g.
+# wasm32-unknown-unknown) produces a different artifact and an incomparable
+# size, so keep the target consistent.
 #
 # Budget limit (bytes):
 65536
