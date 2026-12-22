@@ -50,9 +50,9 @@ const MAX_EXPIRY_DAYS: u64 = 3650;
 /// Bumped to 2.0.0 for #166: `PaymentStatus` gained a new `Reclaimed` variant,
 /// which changes the enum's XDR shape for any client that matches on it.
 pub const VERSION: &str = "2.0.0";
-/// Extend a record once it has less than this many ledgers left (#59).
+/// Extend a record once it has less than this many ledgers left (#64).
 const LEDGER_TTL_THRESHOLD: u32 = 100_000;
-/// Extend a record to this many ledgers from now (#59).
+/// Extend a record to this many ledgers from now (#64).
 const LEDGER_TTL_EXTEND: u32 = 500_000;
 /// Upper bound on a release/reject resolution reason, in bytes (#40, #172).
 const MAX_REASON_LEN: u32 = 256;
@@ -284,7 +284,7 @@ impl ComplyRailContract {
 
         Self::validate_jurisdiction(&env, &jurisdiction, false);
 
-        // Re-registering an existing VASP would overwrite its status and expiry (#73).
+        // Re-registering an existing VASP would overwrite its status and expiry (#3).
         assert!(!env.storage().persistent().has(&vasp), "vasp already registered");
         assert!(!Self::is_admin(&env, &vasp), "an admin cannot be registered as a vasp");
 
@@ -314,7 +314,7 @@ impl ComplyRailContract {
         };
 
         env.storage().persistent().set(&vasp, &entry);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         // Keep an enumerable index of registered VASPs (#41).
@@ -368,7 +368,7 @@ impl ComplyRailContract {
         entry.updated_at = env.ledger().timestamp();
 
         env.storage().persistent().set(&vasp, &entry);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // Payload includes old and new expires_at so indexers need no extra read (#16).
         // `symbol_short!` allows at most 9 characters, so build this 10-character topic with `Symbol::new`.
@@ -402,7 +402,7 @@ impl ComplyRailContract {
         entry.updated_at = env.ledger().timestamp();
 
         env.storage().persistent().set(&vasp, &entry);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // Payload includes old and new expires_at so indexers need no extra read (#175).
         env.events().publish(
@@ -420,7 +420,7 @@ impl ComplyRailContract {
         entry.status = status;
         entry.updated_at = env.ledger().timestamp();
         env.storage().persistent().set(&vasp, &entry);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         // Pending payments touching a suspended or revoked VASP are held (#44).
@@ -438,7 +438,7 @@ impl ComplyRailContract {
                 if payment.status == PaymentStatus::Pending {
                     payment.status = PaymentStatus::Held;
                     env.storage().persistent().set(&payment_id, &payment);
-                    // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+                    // Persistent entries expire unless extended, so every write keeps the record alive (#64).
                     env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
                 }
             }
@@ -457,7 +457,7 @@ impl ComplyRailContract {
                         {
                             payment.status = PaymentStatus::Pending;
                             env.storage().persistent().set(&payment_id, &payment);
-                            // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+                            // Persistent entries expire unless extended, so every write keeps the record alive (#64).
                             env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
                         }
                     }
@@ -576,7 +576,7 @@ impl ComplyRailContract {
         };
 
         env.storage().persistent().set(&payment_id, &payment);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         let mut payment_ids: soroban_sdk::Vec<BytesN<32>> = env.storage()
@@ -817,7 +817,7 @@ impl ComplyRailContract {
         payment.resolved_at = Some(env.ledger().timestamp());
 
         env.storage().persistent().set(&payment_id, &payment);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // The hash and IVMS version are in the event so an indexer needs no extra read (#170).
         env.events().publish(
@@ -872,7 +872,7 @@ impl ComplyRailContract {
         payment.resolution_reason = Some(reason.clone());
 
         env.storage().persistent().set(&payment_id, &payment);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         env.events().publish(
             (symbol_short!("pay_rel"),),
@@ -907,7 +907,7 @@ impl ComplyRailContract {
         payment.resolution_reason = Some(reason.clone());
 
         env.storage().persistent().set(&payment_id, &payment);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         env.events().publish(
             (symbol_short!("pay_rej"),),
@@ -944,7 +944,7 @@ impl ComplyRailContract {
         payment.resolution_reason = Some(String::from_str(&env, "deadline passed"));
 
         env.storage().persistent().set(&payment_id, &payment);
-        // Persistent entries expire unless extended, so every write keeps the record alive (#59).
+        // Persistent entries expire unless extended, so every write keeps the record alive (#64).
         env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // Amount and sender are in the event, matching release/reject, so an indexer needs no extra read (#167).
         env.events().publish(

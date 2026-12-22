@@ -4,8 +4,9 @@
 
 | Version | Supported |
 | ------- | --------- |
-| Phase 2 (v0.2.x) | ✅ |
-| Phase 1 (v0.1.x) | ❌ |
+| v2.0.x  | ✅ |
+| v0.2.x  | ❌ |
+| v0.1.x  | ❌ |
 
 ## Reporting a Vulnerability
 
