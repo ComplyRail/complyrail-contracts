@@ -291,21 +291,13 @@ stellar contract invoke \
 
 ## Mainnet Deployment
 
-Same process as testnet, but:
+Use the deployment script (it enforces the explicit `--mainnet` confirmation, preflight checks, and initialization flow):
 
 ```bash
-export SOROBAN_RPC_URL=https://soroban.stellar.org
-export SOROBAN_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
-
-# Deploy with formal audit approval
-stellar contract deploy \
-  --wasm target/wasm32v1-none/release/complyrail_contracts.wasm \
-  --source mainnet_admin \
-  --network public
+./deploy.sh public mainnet_admin --mainnet
 ```
 
-Mainnet deployments must pass `--mainnet` to the scripts as an explicit
-confirmation; without it the scripts refuse to target `public`.
+The script sets the mainnet RPC/passphrase and refuses to target `public` without `--mainnet`.
 
 ## Rollback and Upgrade
 
@@ -327,7 +319,7 @@ Because the contract cannot be patched in place, the recovery path is a full mig
    # Inspect individual payment IDs to find any that remain pending
    stellar contract invoke \
      --id $OLD_CONTRACT_ID \
-     --source alice \
+     --source mainnet_admin \
      --network public \
      -- get_payment_status \
      --payment_id "<id>"
@@ -337,7 +329,7 @@ Because the contract cannot be patched in place, the recovery path is a full mig
    ```bash
    stellar contract invoke \
      --id $NEW_CONTRACT_ID \
-     --source alice \
+     --source mainnet_admin \
      --network public \
      -- register_vasp \
      --caller "<admin_address>" \
