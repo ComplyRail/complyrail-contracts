@@ -514,8 +514,11 @@ fn test_amount_one_is_accepted() {
     register(&env, &client, &admin, &from, None);
     register(&env, &client, &admin, &to, None);
 
-    // No threshold is configured, so the payment is released straight away.
+    // No threshold is configured, so the payment stays Pending (fail-closed):
+    // only an explicitly configured threshold that the amount is below can
+    // auto-release a payment (#227).
     let payment_id = client.submit_payment(&from, &to, &beneficiary, &asset, &1);
+    assert_eq!(client.get_payment(&payment_id).unwrap().status, PaymentStatus::Pending);
     assert_eq!(client.get_payment(&payment_id).unwrap().amount, 1);
 }
 
@@ -2399,3 +2402,240 @@ fn test_reject_payment_works_while_registry_frozen() {
     assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
 }
 
+// ---------------------------------------------------------------------------
+// Event payload shape tests (#227-#230): every documented event's payload is
+// decoded here exactly as EVENT_SCHEMA.md describes it, so the schema cannot
+// drift from what the contract actually publishes.
+// ---------------------------------------------------------------------------
+
+/// Returns the topic symbol and raw data value of the most recently recorded
+/// event. Callers read this immediately after the client call they care about,
+/// since env.events().all() only reports the most recent invocation.
+fn last_event_topic_and_data(env: &Env) -> (soroban_sdk::Symbol, soroban_sdk::Val) {
+    let all_events = env.events().all();
+    let (_, topics, data) = all_events.last().unwrap();
+    let topic: soroban_sdk::Symbol =
+        soroban_sdk::TryFromVal::try_from_val(env, &topics.first().unwrap())
+            .expect("topic must be a Symbol");
+    (topic, data)
+}
+
+#[test]
+fn test_init_event_payload_is_admin_and_min_approvals() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(START);
+    let contract_id = env.register(ComplyRailContract, ());
+    let client = ComplyRailContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+
+    client.initialize(&admin);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "init"));
+    let (evt_admin, evt_min_appr): (Address, i32) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_admin, admin);
+    assert_eq!(evt_min_appr, 1);
+}
+
+#[test]
+fn test_adm_add_event_payload_is_new_admin_and_caller() {
+    let (env, client, admin) = setup();
+    let new_admin = Address::generate(&env);
+
+    client.add_admin(&admin, &new_admin);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "adm_add"));
+    let (evt_new_admin, evt_caller): (Address, Address) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_new_admin, new_admin);
+    assert_eq!(evt_caller, admin);
+}
+
+#[test]
+fn test_frozen_event_payload_is_new_flag_value() {
+    let (env, client, admin) = setup();
+
+    // Default approval threshold is 1, so the freeze executes immediately.
+    client.set_registry_frozen(&admin, &true);
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "frozen"));
+    let evt_frozen: bool =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert!(evt_frozen);
+
+    client.set_registry_frozen(&admin, &false);
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "frozen"));
+    let evt_frozen: bool =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert!(!evt_frozen);
+}
+
+#[test]
+fn test_vasp_reg_event_payload_is_vasp_and_caller() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+
+    register(&env, &client, &admin, &vasp, None);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "vasp_reg"));
+    let (evt_vasp, evt_caller): (Address, Address) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_vasp, vasp);
+    assert_eq!(evt_caller, admin);
+}
+
+#[test]
+fn test_vasp_upd_event_payload_is_vasp_and_new_status() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, None);
+
+    client.update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "vasp_upd"));
+    let (evt_vasp, evt_status): (Address, VaspStatus) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_vasp, vasp);
+    assert_eq!(evt_status, VaspStatus::Suspended);
+}
+
+#[test]
+fn test_thr_set_event_payload_is_asset_jurisdiction_and_amount() {
+    let (env, client, admin) = setup();
+    let asset = Address::generate(&env);
+    let jurisdiction = String::from_str(&env, "US");
+
+    client.set_threshold(&admin, &asset, &jurisdiction, &THRESHOLD);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "thr_set"));
+    let (evt_asset, evt_jurisdiction, evt_amount): (Address, String, i128) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_asset, asset);
+    assert_eq!(evt_jurisdiction, jurisdiction);
+    assert_eq!(evt_amount, THRESHOLD);
+}
+
+#[test]
+fn test_thr_del_event_payload_is_asset_caller_and_jurisdiction() {
+    let (env, client, admin) = setup();
+    let asset = Address::generate(&env);
+    let jurisdiction = String::from_str(&env, "US");
+    client.set_threshold(&admin, &asset, &jurisdiction, &THRESHOLD);
+
+    client.remove_threshold(&admin, &asset, &jurisdiction);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "thr_del"));
+    let (evt_asset, evt_caller, evt_jurisdiction): (Address, Address, String) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_asset, asset);
+    assert_eq!(evt_caller, admin);
+    assert_eq!(evt_jurisdiction, jurisdiction);
+}
+
+#[test]
+fn test_pay_sub_event_payload_is_id_parties_asset_and_amount() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    let amount = THRESHOLD * 2;
+    let payment_id = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &amount);
+
+    // Read events before any further client call (see the helper's comment).
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_sub"));
+    let (evt_id, evt_from, evt_to, evt_asset, evt_amount): (
+        BytesN<32>,
+        Address,
+        Address,
+        Address,
+        i128,
+    ) = soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, payment_id);
+    assert_eq!(evt_from, from_vasp);
+    assert_eq!(evt_to, to_vasp);
+    assert_eq!(evt_asset, asset);
+    assert_eq!(evt_amount, amount);
+}
+
+#[test]
+fn test_pay_rel_event_payload_is_id_caller_amount_and_reason() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    let reason = String::from_str(&env, "compliance review passed");
+
+    client.release_payment(&admin, &p.payment_id, &reason);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_rel"));
+    let (evt_id, evt_caller, evt_amount, evt_reason): (
+        BytesN<32>,
+        Address,
+        i128,
+        String,
+    ) = soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, p.payment_id);
+    assert_eq!(evt_caller, admin);
+    assert_eq!(evt_amount, THRESHOLD * 2);
+    assert_eq!(evt_reason, reason);
+}
+
+#[test]
+fn test_pay_rej_event_payload_is_id_caller_amount_and_reason() {
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    let reason = String::from_str(&env, "VASP failed KYC");
+
+    client.reject_payment(&admin, &p.payment_id, &reason);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_rej"));
+    let (evt_id, evt_caller, evt_amount, evt_reason): (
+        BytesN<32>,
+        Address,
+        i128,
+        String,
+    ) = soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, p.payment_id);
+    assert_eq!(evt_caller, admin);
+    assert_eq!(evt_amount, THRESHOLD * 2);
+    assert_eq!(evt_reason, reason);
+}
+
+#[test]
+fn test_held_payment_can_be_rejected_and_pay_rej_reports_it() {
+    // pay_rej's documented trigger allows Held payments, not only Pending
+    // ones: a suspended counterparty must not leave an admin unable to
+    // resolve the payment (#229).
+    let (env, client, admin) = setup();
+    let p = pending_payment(&env, &client, &admin);
+    client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+
+    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "sender suspended"));
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_rej"));
+    let (evt_id, _evt_caller, evt_amount, _evt_reason): (
+        BytesN<32>,
+        Address,
+        i128,
+        String,
+    ) = soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, p.payment_id);
+    assert_eq!(evt_amount, THRESHOLD * 2);
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
+}
