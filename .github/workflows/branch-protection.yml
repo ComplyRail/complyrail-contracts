@@ -1,0 +1,23 @@
+name: Branch protection
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+# Reading branch protection requires the administration permission. No write
+# permission is granted to this workflow.
+permissions:
+  administration: read
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify main branch protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/verify-branch-protection.sh
