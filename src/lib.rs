@@ -57,6 +57,12 @@ const LEDGER_TTL_EXTEND: u32 = 500_000;
 /// Upper bound on a release/reject resolution reason, in bytes (#40, #172).
 const MAX_REASON_LEN: u32 = 256;
 
+/// Maximum number of payment IDs that may be passed to a single
+/// `prune_resolved_payments` call (#246). Each pruned ID rewrites two VASP
+/// index pages plus the global `pay_ids` list; an unbounded batch could
+/// exhaust the transaction's resource limit.
+pub const MAX_PRUNE_BATCH: u32 = 100;
+
 /// Maximum IDs held in one page of a VASP's payment index (#187). Each ID is
 /// 32 bytes, so a full page is ~6.4KB of raw payload before Vec/XDR framing
 /// overhead - comfortably inside a single ledger entry regardless of the
@@ -187,6 +193,13 @@ impl ComplyRailContract {
     pub fn propose_action(env: Env, caller: Address, kind: ProposalKind) -> u32 {
         caller.require_auth();
         Self::require_admin(&env, &caller);
+
+        // Validate the proposed threshold before it enters the proposal queue,
+        // so the same value that set_approval_threshold rejects directly cannot
+        // reach execute_set_threshold through the proposal path (#243).
+        if let ProposalKind::SetApprovalThreshold(threshold) = &kind {
+            assert!(*threshold > 0, "threshold must be positive");
+        }
 
         let min_appr = Self::get_min_approvals(&env);
         if min_appr <= 1 {
@@ -344,6 +357,11 @@ impl ComplyRailContract {
             Self::is_admin(&env, &caller) || caller == vasp,
             "unauthorized: only admin or the vasp may renew"
         );
+
+        // Zero days would leave the registration unchanged (or move an expired
+        // VASP's expiry to exactly now) while still emitting a vasp_renew event,
+        // producing event noise with no meaningful effect (#245).
+        assert!(extension_days > 0, "extension_days must be positive");
 
         let mut entry: VaspEntry = env.storage().persistent().get(&vasp).expect("vasp not found");
 
@@ -969,6 +987,11 @@ impl ComplyRailContract {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
+        assert!(
+            payment_ids.len() <= MAX_PRUNE_BATCH,
+            "payment_ids exceeds MAX_PRUNE_BATCH"
+        );
+
         let mut pruned = 0u32;
         let mut pruned_ids: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
         for payment_id in payment_ids.iter() {
@@ -1273,11 +1296,21 @@ impl ComplyRailContract {
     }
 
     fn execute_set_frozen(env: &Env, frozen: bool) {
-        env.storage().instance().set(&symbol_short!("frozen"), &frozen);
-        env.events().publish((symbol_short!("frozen"),), &frozen);
+        let previous: bool = env
+            .storage()
+            .instance()
+            .get(&symbol_short!("frozen"))
+            .unwrap_or(false);
+        if previous != frozen {
+            env.storage().instance().set(&symbol_short!("frozen"), &frozen);
+            env.events().publish((symbol_short!("frozen"),), &frozen);
+        }
     }
 
     fn execute_set_threshold(env: &Env, threshold: i32) {
+        // Guard applied both here and in propose_action/set_approval_threshold so
+        // the proposal path cannot bypass the bounds check (#243).
+        assert!(threshold > 0, "threshold must be positive");
         let previous: i32 = env
             .storage()
             .instance()
