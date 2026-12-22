@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- `deploy.sh` now records `rpcUrl` and `networkPassphrase` in `deployments/<network>.json`, so a deployment record can be checked against the network it was actually made on (#279). `deployments/testnet.json` carries the two new (empty) fields.
+
 ## [v2.0.0]
 
 ### Fixed

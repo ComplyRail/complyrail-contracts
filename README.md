@@ -32,8 +32,9 @@ Threshold jurisdiction: the threshold is looked up by the **beneficiary (receivi
 
 The canonical record of the live testnet deployment is
 [`deployments/testnet.json`](deployments/testnet.json). It contains the deployed
-contract ID, the admin address, the WASM hash and the commit that produced the
-build. `deploy.sh` writes this file on every deployment, so it should always
+contract ID, the admin address, the WASM hash, the commit that produced the
+build, and the RPC URL (`rpcUrl`) and network passphrase (`networkPassphrase`)
+the deployment actually used, so the record can be checked against its network. `deploy.sh` writes this file on every deployment, so it should always
 reflect the current testnet contract. Do not edit it by hand.
 
 ## Code Owners

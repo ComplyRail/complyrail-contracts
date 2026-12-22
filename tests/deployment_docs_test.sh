@@ -37,8 +37,19 @@ case "${1:-}" in
       exit 1
     fi
     ;;
+  279)
+    record=$(sed -n '/cat > "\$DEPLOYMENT_FILE" <<JSON/,/^JSON$/p' "$DEPLOY_SCRIPT")
+    if ! grep -Fq '"rpcUrl": "$SOROBAN_RPC_URL"' <<<"$record"; then
+      echo "deploy.sh must record the RPC URL it used as rpcUrl" >&2
+      exit 1
+    fi
+    if ! grep -Fq '"networkPassphrase": "$SOROBAN_NETWORK_PASSPHRASE"' <<<"$record"; then
+      echo "deploy.sh must record the network passphrase it used as networkPassphrase" >&2
+      exit 1
+    fi
+    ;;
   *)
-    echo "Usage: $0 {281|282|283|284}" >&2
+    echo "Usage: $0 {279|281|282|283|284}" >&2
     exit 2
     ;;
 esac
