@@ -361,6 +361,20 @@ case "$ACTION" in
       --network "$NETWORK" \
       -- get_admins
     echo ""
+    echo "🧊 Registry frozen:"
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- is_registry_frozen
+    echo ""
+    echo "🔢 Approval threshold:"
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- get_approval_threshold
+    echo ""
     echo "🏦 Registered VASPs:"
     run_stellar contract invoke \
       --id "$CONTRACT_ID" \
