@@ -57,6 +57,20 @@ jobs:
           components: clippy, rustfmt
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo fmt --check
+      - name: Install bats
+        # Shellcheck alone cannot observe argument parsing, mainnet gating or
+        # dry-run output (#253); bats-core is installed from a pinned tag so
+        # the test runner itself cannot change between runs.
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.11.1 https://github.com/bats-core/bats-core.git /tmp/bats-core
+          sudo /tmp/bats-core/install.sh /usr/local
+          bats --version
+      - name: Run bats behaviour tests for deploy.sh and interact.sh
+        run: |
+          set -euo pipefail
+          chmod +x ./deploy.sh ./interact.sh
+          bats --recursive tests/
       - name: Fail if Cargo.lock was modified by clippy
         run: |
           if ! git diff --exit-code Cargo.lock; then

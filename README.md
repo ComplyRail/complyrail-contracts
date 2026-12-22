@@ -107,7 +107,19 @@ The `--locked` flag ensures the build uses exactly the dependency versions recor
 
 ### Verification in CI and release notes
 
-CI builds the contract **twice** from the same commit and compares the SHA-256 of the two resulting WASM artifacts. If the hashes differ, the build is not reproducible and CI fails. The verified SHA-256 is published in the release notes for each release, so you can compare it against the hash you compute locally with the procedure above. If the hashes match, the deployed WASM was built from the published source.
+CI builds the contract **twice** from the same commit and compares the SHA-256 of the two resulting WASM artifacts. If the hashes differ, the build is not reproducible and CI fails, so you can compare the hash published for a release against the hash you compute locally with the procedure above. If the hashes match, the deployed WASM was built from the published source.
+
+### Release publishing
+
+The verified SHA-256 is published automatically by `.github/workflows/release.yml`. Pushing a version tag (`vX.Y.Z`, optionally with a pre-release suffix such as `v1.2.0-rc1`) triggers a workflow that builds the WASM twice from that exact commit, fails unless the two SHA-256 hashes match, and then creates a GitHub release for the tag with two attachments: the WASM artifact itself (`complyrail_contracts.wasm`) and `wasm-sha256.txt`, its SHA-256 checksum file. The release notes reproduce the hash in a table together with the commit and the WASM size.
+
+The workflow refuses to create a release for a tag that is not valid semver, and refuses to overwrite a release that already exists, so publishing a hash is never a manual step and never silently replaces a published one. To cut a release:
+
+```sh
+git tag -a v1.2.3 -m "ComplyRail Contracts 1.2.3"
+git push origin v1.2.3
+```
+
 
 ## Release Process
 

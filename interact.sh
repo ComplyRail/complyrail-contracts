@@ -4,7 +4,80 @@ set -e
 # ComplyRail Contracts Interaction Script
 # Usage: ./interact.sh [testnet|public|local] [action] [args...] [--mainnet] [--dry-run] [--yes]
 
-# Parse flags out of the positional arguments
+usage() {
+  echo "Usage: ./interact.sh [testnet|public|local] [action] [args...] [--mainnet] [--dry-run] [--yes]"
+  echo ""
+  echo "Environment:"
+  echo "  CONTRACT_ID - Contract ID to interact with (required)"
+  echo "  SIGNER      - Stellar identity name used to sign (required)"
+  echo ""
+  echo "Flags:"
+  echo "  --mainnet   - Required for the public network"
+  echo "  --dry-run   - Print stellar commands instead of executing them"
+  echo "  --yes       - Skip the confirmation prompt for public actions"
+  echo ""
+  echo "Networks:"
+  echo "  testnet - Stellar testnet"
+  echo "  public  - Stellar public network (requires --mainnet)"
+  echo "  local   - Local quickstart network (http://localhost:8000/soroban/rpc)"
+  echo ""
+  echo "Actions:"
+  echo "  initialize <admin>"
+  echo "      Initialize the contract with an admin"
+  echo "  status"
+  echo "      Get contract info (admins and registered VASPs)"
+  echo ""
+  echo "  register-vasp <caller> <vasp> <name> <jurisdiction> <public_key> <expiry_days>"
+  echo "      Register a VASP. public_key must be 64 hex characters."
+  echo ""
+  echo "  submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> <amount>"
+  echo "      Submit a payment. amount must be a positive integer (> 0)."
+  echo ""
+  echo "  get-threshold <asset> <jurisdiction>"
+  echo "      Get the compliance threshold for an asset/jurisdiction pair."
+  echo ""
+  echo "  set-threshold <asset> <jurisdiction> <amount>"
+  echo "      Set the compliance threshold. amount must be a non-negative integer (>= 0)."
+  echo ""
+  echo "  attest --payment-id <id>"
+  echo "      Attest a pending payment."
+  echo ""
+  echo "  release --payment-id <id>"
+  echo "      Release a held payment."
+  echo ""
+  echo "  reject --payment-id <id>"
+  echo "      Reject a pending payment."
+  echo ""
+  echo "  reclaim --payment-id <id>"
+  echo "      Reclaim an uncompleted payment."
+  echo ""
+  echo "  renewal --payment-id <id>"
+  echo "      Submit a renewal for a payment."
+  echo ""
+  echo "  update-vasp-status --vasp-address <address> --status <status>"
+  echo "      Update the status of a registered VASP."
+  echo ""
+  echo "All address arguments are validated as Stellar strkeys (format + CRC16 checksum)."
+  echo ""
+  echo "Examples:"
+  echo "  ./interact.sh testnet status"
+  echo "  ./interact.sh local initialize <admin>"
+  echo "  ./interact.sh testnet register-vasp <caller> <vasp> \"Acme Corp\" US <public_key> 365"
+  echo "  ./interact.sh testnet submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> 5000"
+  echo "  ./interact.sh --dry-run public set-threshold <asset> US 100000 --mainnet"
+  echo "  ./interact.sh testnet attest --payment-id abc123"
+  echo "  ./interact.sh testnet release --payment-id abc123"
+  echo "  ./interact.sh testnet reject --payment-id abc123"
+  echo "  ./interact.sh testnet reclaim --payment-id abc123"
+  echo "  ./interact.sh testnet renewal --payment-id abc123"
+  echo "  ./interact.sh testnet update-vasp-status --vasp-address G... --status active"
+}
+
+# Parse flags out of the positional arguments.
+# Unknown flags are rejected (#252): silently treating a misspelled flag
+# (e.g. --dryrun) as a positional argument made the action run live instead
+# of as a dry run. Action-level option names (--payment-id, --vasp-address,
+# --status) are passed through as positional tokens for their handlers below.
 DRY_RUN=false
 ASSUME_YES=false
 MAINNET_FLAG=false
@@ -20,6 +93,14 @@ for arg in "$@"; do
     --mainnet)
       MAINNET_FLAG=true
       ;;
+    --payment-id|--vasp-address|--status)
+      POSITIONAL+=("$arg")
+      ;;
+    -*)
+      echo "❌ Error: unknown flag '$arg'"
+      usage
+      exit 1
+      ;;
     *)
       POSITIONAL+=("$arg")
       ;;
@@ -28,6 +109,49 @@ done
 
 NETWORK="${POSITIONAL[0]:-testnet}"
 ACTION="${POSITIONAL[1]:-status}"
+
+# Reject unknown actions and extra positional arguments (#252). Missing
+# arguments are still reported per-argument by require_arg below, but too
+# many arguments used to be silently ignored.
+case "$ACTION" in
+  initialize)
+    EXPECTED_ARGS=1
+    ;;
+  status)
+    EXPECTED_ARGS=0
+    ;;
+  register-vasp)
+    EXPECTED_ARGS=6
+    ;;
+  submit-payment)
+    EXPECTED_ARGS=5
+    ;;
+  get-threshold)
+    EXPECTED_ARGS=2
+    ;;
+  set-threshold)
+    EXPECTED_ARGS=3
+    ;;
+  # --payment-id <id>
+  attest|release|reject|reclaim|renewal)
+    EXPECTED_ARGS=2
+    ;;
+  # --vasp-address <address> --status <status>
+  update-vasp-status)
+    EXPECTED_ARGS=4
+    ;;
+  *)
+    echo "❌ Error: unknown action '$ACTION'"
+    usage
+    exit 1
+    ;;
+esac
+GIVEN_ARGS=$(( ${#POSITIONAL[@]} - 2 ))
+if [ "$GIVEN_ARGS" -gt "$EXPECTED_ARGS" ]; then
+  echo "❌ Error: too many arguments for action '$ACTION' (expected at most $EXPECTED_ARGS action argument(s), got $GIVEN_ARGS)"
+  usage
+  exit 1
+fi
 
 # Validate network argument (fail closed)
 case "$NETWORK" in
@@ -560,72 +684,7 @@ case "$ACTION" in
     ;;
 
   *)
-    echo "Usage: ./interact.sh [testnet|public|local] [action] [args...] [--mainnet] [--dry-run] [--yes]"
-    echo ""
-    echo "Environment:"
-    echo "  CONTRACT_ID - Contract ID to interact with (required)"
-    echo "  SIGNER      - Stellar identity name used to sign (required)"
-    echo ""
-    echo "Flags:"
-    echo "  --mainnet   - Required for the public network"
-    echo "  --dry-run   - Print stellar commands instead of executing them"
-    echo "  --yes       - Skip the confirmation prompt for public actions"
-    echo ""
-    echo "Networks:"
-    echo "  testnet - Stellar testnet"
-    echo "  public  - Stellar public network (requires --mainnet)"
-    echo "  local   - Local quickstart network (http://localhost:8000/soroban/rpc)"
-    echo ""
-    echo "Actions:"
-    echo "  initialize <admin>"
-    echo "      Initialize the contract with an admin"
-    echo "  status"
-    echo "      Get contract info (admins and registered VASPs)"
-    echo ""
-    echo "  register-vasp <caller> <vasp> <name> <jurisdiction> <public_key> <expiry_days>"
-    echo "      Register a VASP. public_key must be 64 hex characters."
-    echo ""
-    echo "  submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> <amount>"
-    echo "      Submit a payment. amount must be a positive integer (> 0)."
-    echo ""
-    echo "  get-threshold <asset> <jurisdiction>"
-    echo "      Get the compliance threshold for an asset/jurisdiction pair."
-    echo ""
-    echo "  set-threshold <asset> <jurisdiction> <amount>"
-    echo "      Set the compliance threshold. amount must be a non-negative integer (>= 0)."
-    echo ""
-    echo "  attest --payment-id <id>"
-    echo "      Attest a pending payment."
-    echo ""
-    echo "  release --payment-id <id>"
-    echo "      Release a held payment."
-    echo ""
-    echo "  reject --payment-id <id>"
-    echo "      Reject a pending payment."
-    echo ""
-    echo "  reclaim --payment-id <id>"
-    echo "      Reclaim an uncompleted payment."
-    echo ""
-    echo "  renewal --payment-id <id>"
-    echo "      Submit a renewal for a payment."
-    echo ""
-    echo "  update-vasp-status --vasp-address <address> --status <status>"
-    echo "      Update the status of a registered VASP."
-    echo ""
-    echo "All address arguments are validated as Stellar strkeys (format + CRC16 checksum)."
-    echo ""
-    echo "Examples:"
-    echo "  ./interact.sh testnet status"
-    echo "  ./interact.sh local initialize <admin>"
-    echo "  ./interact.sh testnet register-vasp <caller> <vasp> \"Acme Corp\" US <public_key> 365"
-    echo "  ./interact.sh testnet submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> 5000"
-    echo "  ./interact.sh --dry-run public set-threshold <asset> US 100000 --mainnet"
-    echo "  ./interact.sh testnet attest --payment-id abc123"
-    echo "  ./interact.sh testnet release --payment-id abc123"
-    echo "  ./interact.sh testnet reject --payment-id abc123"
-    echo "  ./interact.sh testnet reclaim --payment-id abc123"
-    echo "  ./interact.sh testnet renewal --payment-id abc123"
-    echo "  ./interact.sh testnet update-vasp-status --vasp-address G... --status active"
+    usage
     exit 1
     ;;
 esac

@@ -14,12 +14,16 @@ All notable changes to this project are documented here.
 - The smoke job derives the VASP ed25519 public keys from account strkeys without printing or referencing secret material.
 - The smoke job exports the right `SIGNER` identity per step and passes interact.sh its positional arguments in the order it parses.
 - The `smoke-test` job dry-runs only actions interact.sh actually supports, with valid placeholder strkeys.
+- `deploy.sh` and `interact.sh` now reject unknown flags instead of treating them as positional arguments, and `interact.sh` rejects extra positional arguments and unknown actions, so a misspelled flag such as `--dryrun` fails instead of running the action live (#252).
 
 ### Added
 - CI job `event-schema` running `tests/event_schema_check.sh`, which compares `src/lib.rs` with `EVENT_SCHEMA.md` in both directions for panic messages and event topics, so the schema can no longer drift from the code (#228, #229, #230).
 - Event payload-shape tests in `src/tests.rs` for `init`, `adm_add`, `frozen`, `vasp_reg`, `vasp_upd`, `thr_set`, `thr_del`, `pay_sub`, `pay_rel`, `pay_rej` (including the Held-payment reject path), complementing the existing `att_sub`, `vasp_renew`, `vasp_exp`, `pay_rec`, `pay_prn`, and auto-release `pay_rel` payload tests (#228, #229).
 - Scheduled payment-id fuzz workflow (`.github/workflows/fuzz.yml`) that runs the fuzz test nightly and uploads failure artifacts (seed, iteration count, failing iteration).
 - `interact.sh` accepts a `local` network (quickstart standalone RPC/passphrase) and a new `initialize` action, and prints the payment id on submission.
+- Tag-triggered release workflow (`.github/workflows/release.yml`): pushing a `vX.Y.Z` tag builds the WASM twice, fails unless both SHA-256 hashes match, and creates a GitHub release carrying the WASM and `wasm-sha256.txt` with the verified hash in the notes (#254).
+- bats behaviour tests (`tests/scripts_test.bats`) for `deploy.sh` and `interact.sh`, covering argument parsing, mainnet gating and dry-run output; they run in the CI lint job alongside shellcheck (#253).
+- Tests for `get_payment_status`: status and `resolved_at` after submit, attestation release, admin release and admin reject, plus the unknown-id `None` case (#251).
 
 ### Changed
 - Every CI job in `ci.yml` and the nightly fuzz job now set an explicit `timeout-minutes`, so a job that hangs on a container or the network fails in bounded time instead of consuming the default six-hour runner allocation (#256).

@@ -1,0 +1,122 @@
+name: Release
+
+# Publishes the reproducible-build WASM and its SHA-256 as a GitHub release
+# (#254). README.md and DEPLOYMENT.md promise that each release publishes the
+# verified hash; before this workflow existed the hash only ever reached a CI
+# artifact, so publishing it was an error-prone manual step.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+# Creating a release needs write access to releases; every other job in this
+# repository stays read-only (#205).
+permissions:
+  contents: write
+
+env:
+  WASM_TARGET: wasm32v1-none
+  WASM_NAME: complyrail_contracts
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.85.0
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build WASM (first pass)
+        run: cargo build --locked --release --target "$WASM_TARGET" --target-dir target-repro-1
+      - name: Build WASM (second pass)
+        run: cargo build --locked --release --target "$WASM_TARGET" --target-dir target-repro-2
+      - name: Compare WASM hashes
+        run: |
+          set -euo pipefail
+          WASM_PATH_1="target-repro-1/${WASM_TARGET}/release/${WASM_NAME}.wasm"
+          WASM_PATH_2="target-repro-2/${WASM_TARGET}/release/${WASM_NAME}.wasm"
+          if [ ! -f "$WASM_PATH_1" ]; then
+            echo "::error::First build did not produce $WASM_PATH_1"
+            exit 1
+          fi
+          if [ ! -f "$WASM_PATH_2" ]; then
+            echo "::error::Second build did not produce $WASM_PATH_2"
+            exit 1
+          fi
+          HASH_1=$(sha256sum "$WASM_PATH_1" | awk '{print $1}')
+          HASH_2=$(sha256sum "$WASM_PATH_2" | awk '{print $1}')
+          if [ "$HASH_1" != "$HASH_2" ]; then
+            echo "::error::WASM hashes differ between builds; the release build is not reproducible."
+            exit 1
+          fi
+          echo "Reproducible WASM SHA-256: $HASH_1"
+          echo "$HASH_1  ${WASM_NAME}.wasm" > wasm-sha256.txt
+      - name: Collect release files
+        run: |
+          set -euo pipefail
+          WASM_PATH="target-repro-1/${WASM_TARGET}/release/${WASM_NAME}.wasm"
+          WASM_SIZE=$(stat -c%s "$WASM_PATH")
+          WASM_SHA256=$(awk '{print $1}' wasm-sha256.txt)
+          COMMIT_SHA="${GITHUB_SHA}"
+          TAG_NAME="${GITHUB_REF_NAME}"
+          RELEASE_DIR="release-assets"
+          mkdir -p "$RELEASE_DIR"
+          cp "$WASM_PATH" "$RELEASE_DIR/${WASM_NAME}.wasm"
+          cp wasm-sha256.txt "$RELEASE_DIR/"
+
+          {
+            echo "## ComplyRail Contracts ${TAG_NAME}"
+            echo ""
+            echo "Built from commit \`${COMMIT_SHA}\`."
+            echo ""
+            echo "### WASM artifact"
+            echo ""
+            echo "| File | Size (bytes) | SHA-256 |"
+            echo "| ---- | ----------- | ------- |"
+            echo "| \`${WASM_NAME}.wasm\` | ${WASM_SIZE} | \`${WASM_SHA256}\` |"
+            echo ""
+            echo "The artifact was built twice from the same commit and both builds produced"
+            echo "byte-identical WASM, so anyone rebuilding from this tag must obtain the same"
+            echo "SHA-256. Verify locally with:"
+            echo ""
+            echo '```sh'
+            echo "cargo build --release --target wasm32v1-none --locked"
+            echo "sha256sum target/wasm32v1-none/release/${WASM_NAME}.wasm"
+            echo '```'
+            echo ""
+            echo "The checksum is also attached to this release as \`wasm-sha256.txt\`:"
+            echo ""
+            echo "\`\`\`"
+            cat wasm-sha256.txt
+            echo "\`\`\`"
+          } > "$RELEASE_DIR/release-notes.md"
+
+          echo "WASM_SHA256=$WASM_SHA256" >> "$GITHUB_ENV"
+      - name: Upload WASM and hash as workflow artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.ref_name }}
+          path: release-assets/*
+          if-no-files-found: error
+      - name: Create the GitHub release with the WASM and its hash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Refusing to publish a release from non-semver tag '${GITHUB_REF_NAME}'."
+            exit 1
+          fi
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "::error::Release ${GITHUB_REF_NAME} already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "ComplyRail Contracts ${GITHUB_REF_NAME}" \
+            --notes-file release-assets/release-notes.md \
+            release-assets/${WASM_NAME}.wasm \
+            release-assets/wasm-sha256.txt
+          echo "Published release ${GITHUB_REF_NAME} with WASM SHA-256 ${WASM_SHA256}."
