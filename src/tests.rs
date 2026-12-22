@@ -2713,3 +2713,171 @@ fn test_held_payment_can_be_rejected_and_pay_rej_reports_it() {
     assert_eq!(evt_amount, THRESHOLD * 2);
     assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
 }
+
+// ---------------------------------------------------------------------------
+// #246: prune_resolved_payments batch size cap
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_prune_at_max_batch_succeeds() {
+    let (env, client, admin) = setup();
+    env.cost_estimate().budget().reset_unlimited();
+
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    // Submit and release exactly MAX_PRUNE_BATCH payments.
+    let mut ids: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
+    for _ in 0..crate::MAX_PRUNE_BATCH {
+        let amount = THRESHOLD / 2; // below threshold → auto-released
+        let id = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &amount);
+        ids.push_back(id);
+    }
+
+    // A batch exactly at the cap must succeed.
+    let pruned = client.prune_resolved_payments(&admin, &ids);
+    assert_eq!(pruned, crate::MAX_PRUNE_BATCH, "all MAX_PRUNE_BATCH payments must be pruned");
+}
+
+#[test]
+fn test_prune_above_max_batch_fails() {
+    let (env, client, admin) = setup();
+    env.cost_estimate().budget().reset_unlimited();
+
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    register(&env, &client, &admin, &from_vasp, None);
+    register(&env, &client, &admin, &to_vasp, None);
+    client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
+
+    // Submit MAX_PRUNE_BATCH + 1 payments, all auto-released (below threshold).
+    let mut ids: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
+    for _ in 0..crate::MAX_PRUNE_BATCH + 1 {
+        let amount = THRESHOLD / 2;
+        let id = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &amount);
+        ids.push_back(id);
+    }
+
+    // A batch one over the cap must be rejected.
+    let result = client.try_prune_resolved_payments(&admin, &ids);
+    assert!(result.is_err(), "a batch above MAX_PRUNE_BATCH must be rejected");
+}
+
+// ---------------------------------------------------------------------------
+// #245: renew_vasp_registration rejects zero extension_days
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_renew_zero_extension_days_fails() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, Some(30));
+    let before = client.get_vasp(&vasp).expires_at;
+
+    let result = client.try_renew_vasp_registration(&admin, &vasp, &0u64);
+    assert!(result.is_err(), "zero extension_days must be rejected");
+    // The expiry must not have changed.
+    assert_eq!(client.get_vasp(&vasp).expires_at, before);
+}
+
+#[test]
+fn test_renew_nonzero_extension_days_succeeds() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, Some(30));
+
+    // A positive extension must still work.
+    client.renew_vasp_registration(&admin, &vasp, &1u64);
+    assert_eq!(client.get_vasp(&vasp).expires_at, Some(START + 31 * DAY));
+}
+
+// ---------------------------------------------------------------------------
+// #244: set_registry_frozen emits no event when the flag does not change
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_set_registry_frozen_repeated_emits_no_second_event() {
+    let (env, client, admin) = setup();
+
+    // First freeze: should emit one event.
+    client.set_registry_frozen(&admin, &true);
+    let events_after_first = env.events().all().len();
+    assert!(events_after_first > 0);
+
+    // Repeated freeze with the same value: must not emit another event.
+    client.set_registry_frozen(&admin, &true);
+    let events_after_second = env.events().all().len();
+    assert_eq!(
+        events_after_second, events_after_first,
+        "a repeated freeze with the same flag value must not emit a second frozen event"
+    );
+
+    assert!(client.is_registry_frozen(), "registry must still be frozen");
+}
+
+#[test]
+fn test_set_registry_frozen_repeated_unfreeze_emits_no_second_event() {
+    let (env, client, admin) = setup();
+
+    // Start frozen.
+    client.set_registry_frozen(&admin, &true);
+    // Unfreeze once.
+    client.set_registry_frozen(&admin, &false);
+    let events_after_unfreeze = env.events().all().len();
+
+    // Repeated unfreeze: must not emit another event.
+    client.set_registry_frozen(&admin, &false);
+    let events_after_repeated = env.events().all().len();
+    assert_eq!(
+        events_after_repeated, events_after_unfreeze,
+        "a repeated unfreeze with the same flag value must not emit a second frozen event"
+    );
+
+    assert!(!client.is_registry_frozen(), "registry must still be unfrozen");
+}
+
+// ---------------------------------------------------------------------------
+// #243: propose_action rejects zero and negative SetApprovalThreshold values
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_propose_action_rejects_zero_threshold() {
+    let (env, client, admin) = setup();
+    add_second_admin(&env, &client, &admin);
+    client.set_approval_threshold(&admin, &2);
+
+    let result = client.try_propose_action(&admin, &ProposalKind::SetApprovalThreshold(0));
+    assert!(result.is_err(), "a zero threshold proposal must be rejected");
+}
+
+#[test]
+fn test_propose_action_rejects_negative_threshold() {
+    let (env, client, admin) = setup();
+    add_second_admin(&env, &client, &admin);
+    client.set_approval_threshold(&admin, &2);
+
+    let result = client.try_propose_action(&admin, &ProposalKind::SetApprovalThreshold(-5));
+    assert!(result.is_err(), "a negative threshold proposal must be rejected");
+}
+
+#[test]
+fn test_propose_action_accepts_positive_threshold() {
+    let (env, client, admin) = setup();
+    let admin2 = add_second_admin(&env, &client, &admin);
+    client.set_approval_threshold(&admin, &2);
+
+    // A valid positive threshold must still go through the proposal flow.
+    let proposal_id = client.propose_action(&admin, &ProposalKind::SetApprovalThreshold(2));
+    assert!(client.get_proposal(&proposal_id).is_some());
+
+    // Execute it; execute_set_threshold should not panic on a valid value.
+    client.approve_action(&admin2, &proposal_id);
+    assert_eq!(client.get_approval_threshold(), 2);
+}
