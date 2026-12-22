@@ -203,7 +203,7 @@ if [ "$DRY_RUN" = false ]; then
 fi
 
 # Validate a Stellar strkey by its format and CRC16-XModem checksum.
-# Usage: validate_strkey <value> <expected-kind: account|contract> <arg-name>
+# Usage: validate_strkey <value> <expected-kind: account|contract|address> <arg-name>
 validate_strkey() {
   local value="$1"
   local kind="$2"
@@ -224,6 +224,12 @@ validate_strkey() {
     contract)
       if ! [[ "$value" =~ ^C[A-Z2-7]{55}$ ]]; then
         echo "❌ Error: '$value' is not a valid contract strkey ($name)"
+        exit 1
+      fi
+      ;;
+    address)
+      if ! [[ "$value" =~ ^[GC][A-Z2-7]{55}$ ]]; then
+        echo "❌ Error: '$value' is not a valid account or contract strkey ($name)"
         exit 1
       fi
       ;;
@@ -385,7 +391,7 @@ case "$ACTION" in
     require_arg "$EXPIRY_DAYS" "expiry_days"
 
     validate_strkey "$CALLER" account caller
-    validate_strkey "$VASP" account vasp
+    validate_strkey "$VASP" address vasp
 
     # #217 — PUBLIC_KEY must be exactly 64 hex characters
     if ! [[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
@@ -429,8 +435,8 @@ case "$ACTION" in
     require_arg "$ASSET" "asset"
     require_arg "$AMOUNT" "amount"
 
-    validate_strkey "$FROM_VASP" account from_vasp
-    validate_strkey "$TO_VASP" account to_vasp
+    validate_strkey "$FROM_VASP" address from_vasp
+    validate_strkey "$TO_VASP" address to_vasp
     validate_strkey "$BENEFICIARY" account beneficiary
     validate_strkey "$ASSET" contract asset
 
@@ -665,7 +671,7 @@ case "$ACTION" in
       i=$((i+1))
     done
 
-    validate_strkey "$VASP_ADDRESS" account --vasp-address
+    validate_strkey "$VASP_ADDRESS" address --vasp-address
     require_arg "$STATUS" "--status"
 
     echo "Updating VASP status..."
