@@ -21,7 +21,7 @@ use std::println;
 const DEFAULT_ITERATIONS: u32 = 256;
 const SEED: u64 = 0x5EED_C0FF_EE15_D00D;
 const VASP_COUNT: usize = 5;
-const THRESHOLD: i128 = 1_000_0000000;
+const THRESHOLD: i128 = 10_000_000_000;
 
 struct XorShift64(u64);
 
@@ -154,7 +154,9 @@ fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
             );
         }
 
-        let record = client.get_payment(&id).expect("payment not stored under its id");
+        let record = client
+            .get_payment(&id)
+            .expect("payment not stored under its id");
         assert_eq!(record.id, id);
         assert_eq!(record.amount, amount);
         let expected = if amount < THRESHOLD {
@@ -176,6 +178,9 @@ fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
     for (idx, vasp) in vasps.iter().enumerate() {
         let entry = client.get_vasp(vasp);
         assert_eq!(&entry.address, vasp);
-        assert_eq!(client.get_payments_by_vasp(vasp, &true).len(), sent_per_vasp[idx]);
+        assert_eq!(
+            client.get_payments_by_vasp(vasp, &true).len(),
+            sent_per_vasp[idx]
+        );
     }
 }

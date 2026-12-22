@@ -63,7 +63,8 @@ trap 'rm -f "$tmp_code_messages" "$tmp_doc_messages" "$tmp_code_topics" "$tmp_do
           | sed 's/\\"//g' \
           | grep -o '"[^"]*"' \
           | tail -n 1 \
-          | tr -d '"\\' || true)"
+          | tr -d '"' \
+          | tr -d "\\\\" || true)"
         if [ -n "$msg" ]; then
           printf '%s\n' "$msg"
         fi
@@ -75,6 +76,7 @@ trap 'rm -f "$tmp_code_messages" "$tmp_doc_messages" "$tmp_code_topics" "$tmp_do
 # Rows look like: | `"message"` | functions | trigger |. The capture stops at
 # the first column separator, and inner quotes survive because they are not
 # pipe characters.
+# shellcheck disable=SC2016 # sed pattern contains literal backticks/dollars
 awk '/^#+ Panic messages/{f=1;next} /^## /{f=0} f && /^\| `"/{print}' "$DOC" \
   | sed -n 's/^| `"\([^|]*\)"` |.*/\1/p' \
   | tr -d '"\\`' \
