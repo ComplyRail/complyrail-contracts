@@ -1,6 +1,11 @@
 #!/bin/bash
 set -e
 
+# Run from the script's own directory so relative paths (Dockerfile, target/,
+# deployments/, git metadata) resolve correctly from any working directory (#278).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
 # ComplyRail Contracts Deployment Script
 # Usage: ./deploy.sh [testnet|public] [account_name] [--mainnet] [--dry-run] [--yes]
 

@@ -12,8 +12,8 @@ INTERACT="$REPO_ROOT/interact.sh"
 
 # Placeholder strkeys with valid format and CRC16 checksums, so the scripts'
 # fail-closed validation accepts them. Nothing is ever sent to a network.
-CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4"
+G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
 
 setup() {
   export CONTRACT_ID
@@ -72,6 +72,19 @@ setup() {
   printf '%s' "$output" | grep -q "\[dry-run\] stellar contract deploy --wasm .* --network public"
 }
 
+@test "deploy.sh works when run from another working directory (#278)" {
+  local other
+  other="$(mktemp -d)"
+  run bash -c 'cd "$1" && "$2" testnet --yes --dry-run' _ "$other" "$DEPLOY"
+  rm -rf "$other"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | grep -q "\[dry-run\] stellar contract deploy"
+  # The Docker mount must point at the repository, not the caller's directory.
+  if command -v docker >/dev/null 2>&1; then
+    printf '%s' "$output" | grep -Fq -- "-v $REPO_ROOT:/workspace"
+  fi
+}
+
 # --------------------------------------------------------------------------
 # interact.sh: argument parsing
 # --------------------------------------------------------------------------
@@ -109,7 +122,7 @@ setup() {
 }
 
 @test "interact.sh rejects a CONTRACT_ID with a broken CRC16 checksum" {
-  CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+  CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
   export CONTRACT_ID
   run "$INTERACT" testnet status --dry-run
   [ "$status" -ne 0 ]
