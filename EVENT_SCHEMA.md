@@ -370,7 +370,13 @@ The contract exposes typed errors via `ComplyError` (returned by fallible functi
 
 ## Payment ID Format
 
-Payment IDs are `BytesN<32>`. The first 8 bytes are the payment counter encoded as a little-endian `u64`; the remaining 24 bytes are zero. Payment #0 is `0000...00`, payment #1 is `0100000000000000` followed by 24 zero bytes, and so on.
+Payment IDs are `BytesN<32>`. Each ID is the SHA-256 digest of the internal
+submission counter, the ledger timestamp, and the ledger sequence number at
+the time of submission (see `generate_payment_id` in `src/lib.rs`). IDs are
+therefore non-sequential and not guessable from the counter alone. Integrators
+must look up payment IDs through the on-chain indexes (`get_payments_by_vasp`,
+`get_payments_by_vasp_page`) rather than attempting to derive them from any
+counter value.
 
 ---
 

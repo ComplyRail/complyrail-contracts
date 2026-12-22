@@ -1,7 +1,10 @@
 [package]
 name = "complyrail-contracts"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2021"
+description = "Soroban smart contracts for the ComplyRail VASP compliance and payment-attestation protocol"
+license = "Apache-2.0"
+repository = "https://github.com/ComplyRail/complyrail-contracts"
 publish = false
 
 [dependencies]
