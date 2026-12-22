@@ -203,7 +203,7 @@ Apache License 2.0 — see LICENSE file.
 
 ## Security
 
-See [THREAT_MODEL.md](THREAT_MODEL.md) for the actor definitions, trust assumptions, and attack paths covering the escrow and attestation flow.
+See [THREAT_MODEL.md](THREAT_MODEL.md) for the actor definitions, trust assumptions, and attack paths covering the status-only recording and attestation flow.
 
 ## Legal Notice
 

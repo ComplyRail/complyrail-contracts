@@ -71,4 +71,44 @@ echo "Contract ID: $CONTRACT_ID"
 `deploy.sh` runs this step and writes the returned contract ID, admin,
 WASM hash and current commit to `deployments/testnet.json`. Commit that file
 so the live testnet contract can always be found from the repository.
+
+## Initialising the Contract
+
+After deploying, you must call `initialize` before any other function. Without
+this step the admin list is empty and every admin-only call fails.
+
+```bash
+export ADMIN_ADDR=$(stellar keys address vasp_a)
+
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source vasp_a \
+  --network testnet \
+  -- initialize \
+  --admin "$ADMIN_ADDR"
+```
+
+Alternatively, run `deploy.sh`, which deploys **and** initialises in one step
+(see [DEPLOYMENT.md](DEPLOYMENT.md), step 3).
+
+### Verify the admin list is non-empty
+
+After initialising, confirm the contract is ready before proceeding:
+
+```bash
+ADMINS=$(stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source vasp_a \
+  --network testnet \
+  -- get_admins)
+
+echo "Admins: $ADMINS"
+
+# The list must not be empty; an empty result means initialize was not called.
+if [ -z "$ADMINS" ]; then
+  echo "ERROR: admin list is empty — call initialize first."
+  exit 1
+fi
+```
+
 Use `$CONTRACT_ID`, `$VASP_A_ID`, and `$VASP_B_ID` in subsequent `stellar contract invoke` calls.
