@@ -39,7 +39,7 @@ This contract and complyrail-app previously diverged on several points. The tabl
 |---|---|---|---|
 | Payment ID type | `BytesN<32>` (SHA-256 hash, #37) | `u64` | Use `BytesN<32>` on-chain; `payment_id_to_u64` kept only for legacy dashboard compatibility, does not return a real counter (#189) |
 | Payment status values | `Pending / Released / Held / Rejected / Reclaimed` | `Pending / Released / Held / Rejected` | `Reclaimed` added in v2.0.0 (#166); dashboard must be updated to match |
-| Threshold logic | fail-closed: amount ≥ threshold → `Pending` | fail-closed | Aligned |
+| Threshold logic | fail-closed: an explicitly configured threshold below the payment amount auto-releases it (`Released`); at/above that threshold, or with **no** threshold configured at all, the payment stays `Pending` (#227) | fail-closed | Aligned |
 | Attestation side | Beneficiary VASP (`to_vasp`) | Originator-side in older draft | This contract uses beneficiary-side; dashboard must be updated to match |
 | Escrow | No token transfer on-chain; status-only escrow | Escrowed tokens | Status-only model is current; token escrow is a future enhancement |
 | Wildcard rule | Not implemented | Present in older draft | Not yet implemented here; open for a follow-up issue |
@@ -86,7 +86,7 @@ VaspEntry {
 
 | From | To | Trigger | Notes |
 |---|---|---|---|
-| `Pending` | `Released` | `submit_attestation` (beneficiary attests before the deadline) | Also set immediately on `submit_payment` when the amount is below threshold. |
+| `Pending` | `Released` | `submit_attestation` (beneficiary attests before the deadline) | Also set immediately on `submit_payment` when a threshold is configured for the asset and the beneficiary VASP's jurisdiction and the amount is below it; with no threshold configured the payment stays `Pending` (fail-closed). |
 | `Pending` | `Held` | `update_vasp_status` moves `from_vasp` or `to_vasp` out of `Active` | Deadline (`created_at + PAYMENT_WINDOW_SECS`) is unaffected. |
 | `Pending` | `Rejected` | `reclaim_payment` (sender, after the deadline) or `reject_payment` (admin, any time) | |
 | `Pending` | `Released` | `release_payment` (admin, any time) | |

@@ -25,7 +25,7 @@ Threshold jurisdiction: the threshold is looked up by the **beneficiary (receivi
 
 - **No fund escrow** — The contract records payment intent and compliance state; it does not hold or move tokens. Actual fund movement must be implemented by the caller.
 - **Admin list, not full multi-sig** — `add_admin` maintains a list of authorised addresses. Sensitive governance operations (registry freeze/unfreeze and approval-threshold changes) go through a proposal-and-approval flow governed by `min_appr`. Routine per-payment operations (release, reject, register VASP, set threshold) still require only a single admin.
-- **Partial event coverage** — Not every field change emits a dedicated event. The `update_vasp_status` and `set_threshold` calls emit topic-only events without field-level payloads.
+- **Event coverage is documented, not partial** — every state-changing call publishes an event with a typed payload (`adm_add`, `vasp_reg`, `vasp_upd`, `thr_set`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_rec`, `pay_prn`, and the governance events). `EVENT_SCHEMA.md` is the authoritative topic/payload table, and CI fails if it drifts from what `src/lib.rs` emits.
 - **`get_payments_by_vasp` reads the full index** — the per-VASP index is stored in fixed-size pages (#187) so writing a new payment only touches the current page, but reading the complete list still touches every page for that VASP. Use `get_payments_by_vasp_page` (capped at a maximum page size, with a cursor for the next page, #188) to read the index incrementally instead.
 
 ## Deployments
@@ -125,9 +125,9 @@ Each VASP is registered with a `BytesN<32>` public key used to receive encrypted
 
 ## Threshold Jurisdiction Rule
 
-When `submit_payment` decides whether a payment must be held in escrow, it looks up the threshold using the **originating VASP's jurisdiction** (the `from` VASP), not the receiving VASP's.
+When `submit_payment` decides whether a payment must be held in escrow, it looks up the threshold using the **beneficiary VASP's jurisdiction** (the `to` VASP), not the originating VASP's (#23).
 
-Rationale: the Travel Rule obligation is imposed on the originating VASP, which is the party that must collect and transmit originator information before the transfer is released. Gating on the originator's jurisdiction keeps the escrow decision aligned with the obligation that triggers it, and matches the sibling `complyrail-app` contract so the same payment cannot be held in one system and released in the other.
+Rationale: the receiving institution is the party that must screen the incoming transfer and collect beneficiary-side IVMS101 information before the transfer settles, so gating on the beneficiary's jurisdiction keeps the escrow decision aligned with the obligation that triggers it. A rule set for jurisdiction `*` applies wherever no jurisdiction-specific rule exists.
 
 ## Multi-Admin Approval
 
