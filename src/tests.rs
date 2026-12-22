@@ -2529,6 +2529,56 @@ fn test_adm_add_event_payload_is_new_admin_and_caller() {
 }
 
 #[test]
+fn test_appr_th_event_payload_is_previous_and_new_threshold() {
+    let (env, client, admin) = setup();
+
+    client.set_approval_threshold(&admin, &2);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "appr_th"));
+    let (evt_previous, evt_new): (i32, i32) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_previous, 1);
+    assert_eq!(evt_new, 2);
+}
+
+#[test]
+fn test_proposal_events_include_ids_callers_and_approval_count() {
+    let (env, client, admin) = setup();
+    let second_admin = Address::generate(&env);
+    let third_admin = Address::generate(&env);
+    client.add_admin(&admin, &second_admin);
+    client.add_admin(&admin, &third_admin);
+    client.set_approval_threshold(&admin, &3);
+
+    let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_new"));
+    let (evt_id, evt_proposer): (u32, Address) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, proposal_id);
+    assert_eq!(evt_proposer, admin);
+
+    assert!(!client.approve_action(&second_admin, &proposal_id).unwrap());
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_apr"));
+    let (evt_id, evt_caller, evt_approvals): (u32, Address, u32) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, proposal_id);
+    assert_eq!(evt_caller, second_admin);
+    assert_eq!(evt_approvals, 2);
+
+    assert!(client.approve_action(&third_admin, &proposal_id).unwrap());
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_exe"));
+    let (evt_id, evt_caller): (u32, Address) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, proposal_id);
+    assert_eq!(evt_caller, third_admin);
+}
+
+#[test]
 fn test_frozen_event_payload_is_new_flag_value() {
     let (env, client, admin) = setup();
 
