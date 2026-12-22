@@ -22,6 +22,8 @@ All notable changes to this project are documented here.
 - `interact.sh` accepts a `local` network (quickstart standalone RPC/passphrase) and a new `initialize` action, and prints the payment id on submission.
 
 ### Changed
+- Every CI job in `ci.yml` and the nightly fuzz job now set an explicit `timeout-minutes`, so a job that hangs on a container or the network fails in bounded time instead of consuming the default six-hour runner allocation (#256).
+- The two smoke jobs are now documented as deliberately distinct, both inline in `ci.yml` and in the README: `smoke` is the authoritative end-to-end contract job on a local network, while `smoke-test` validates the operational scripts' dry-run plumbing against the pinned quickstart container (#255).
 - `index_payment`'s per-VASP payment index is now stored in fixed-size pages plus a count, instead of one Vec that was read and rewritten in full on every payment (#187). `get_payments_by_vasp` keeps its exact prior signature and behavior.
 - **Breaking:** `get_payments_by_vasp_page`'s return type changed from `Vec<BytesN<32>>` to `(Vec<BytesN<32>>, Option<u32>)`, the second element being the cursor to pass as `start` for the next page, or `None` once there is nothing left. `limit` is now clamped to a maximum regardless of what the caller requests (#188).
 

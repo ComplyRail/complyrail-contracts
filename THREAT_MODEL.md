@@ -35,6 +35,13 @@ This document covers the actors, trust assumptions, and attack paths for the esc
 3. The off-chain IVMS101 message whose hash is submitted in `submit_attestation` is genuine. The contract stores only the hash; it cannot validate the content.
 4. The Stellar ledger timestamp (`env.ledger().timestamp()`) is a reliable-enough proxy for real-world time for VASP registration expiry purposes.
 
+### Release pipeline assumptions
+
+5. Only maintainers with write access can merge to `main`, create or move `v*` tags, or create a GitHub release, and branch/tag protection is actually enforced on the repository settings (see `docs/RELEASE.md`).
+6. The GitHub Actions runners, the artifact store and the GitHub release infrastructure faithfully store and serve what CI produced. A compromise of GitHub itself is out of scope.
+7. The published WASM SHA-256 in the release notes is treated by deployers as the binding link between source and deployed code. Whoever deploys is responsible for recomputing and comparing it, as described in `docs/RELEASE.md`.
+
+
 ---
 
 ## Attack Paths and Mitigations
@@ -51,6 +58,11 @@ This document covers the actors, trust assumptions, and attack paths for the esc
 | 8 | **Denial of service via storage growth** — an attacker submits a large number of payments to fill ledger storage. | Medium | Soroban charges fees per ledger entry. Payments from VASPs require `require_auth()` from the originator VASP, limiting who can spam entries. | Mitigated by fee model and auth requirements. |
 | 9 | **Admin added without quorum** — a single admin calls `add_admin` to add a rogue admin without consensus. | High | `add_admin` currently requires only one admin signature. A multi-sig approval flow for `add_admin` is not yet implemented. | **Open issue** — pending multi-admin approval quorum enforcement. |
 | 10 | **Off-chain IVMS101 message never delivered** — the originator VASP submits a payment but never sends the off-chain message, leaving funds held indefinitely. | Medium | Admin can manually release or reject via `release_payment` / `reject_payment`. Deployers should define a maximum hold time policy enforced by the admin. | Partial — no on-chain timeout; policy is off-chain. |
+| 11 | **Malicious CI change ships unsigned code** — a pull request modifies `.github/workflows/` or the build toolchain so that the published WASM is not built from the reviewed source, or so that CI exfiltrates secrets. | High | CI changes are reviewable diff like any other change; all workflow steps run under `permissions: contents: read` and only widen scopes per job with justification. All third-party actions are pinned to full commit SHAs. Every job sets an explicit `timeout-minutes`, so a wedged job fails instead of holding a runner. | Mitigated by review and least privilege; the review requirement on workflow diffs is a hard assumption and must not be relaxed. |
+| 12 | **Artifact or hash substitution between build and release** — an attacker with write access replaces the `wasm-sha256` artifact or edits the hash in the release notes so it matches a different WASM. | High | The release hash is produced only by the `reproducible-build` job, which also rebuilds twice and compares hashes before publishing. The release procedure in `docs/RELEASE.md` requires a second maintainer who did not author the release PR to rebuild the tagged commit locally and confirm the hash before the release is published, recording the verification in the release notes. | Partial — depends on maintainers actually performing the independent rebuild; there is no automated second-signer check yet. |
+| 13 | **Tag or release mutated after publication** — a released `vX.Y.Z` tag is force-moved or deleted, so the published hash no longer corresponds to what the tag points at. | Medium | Tag protection rules restrict `v*` tags to commits on `main`, and forbid deleting or force-updating released tags. Release notes retain the hash; deployers verifying against the notes detect any drift. | Partial — relies on repository tag-protection settings remaining enabled. |
+| 14 | **Deployer machines or deploy keys compromise the source→chain link** — an attacker builds from a dirty or untagged tree (or swaps the local WASM) and deploys code that was never released. | High | `deploy.sh` refuses to run with uncommitted changes, records both the local and the fetched on-chain WASM hash plus the exact commit in `deployments/<network>.json`, and refuses to overwrite an existing deployment record without `--force`. `DEPLOYMENT.md` and `docs/RELEASE.md` require deploying from a signed tag and comparing the on-chain hash with the release-note hash. | Partial — the checks are script-level; a compromised deployer host can bypass them. |
+
 
 ---
 
@@ -80,6 +92,34 @@ of governable actions).
 
 - **Multi-admin quorum for single-admin operations** (attacks #1, #9): `release_payment`, `reject_payment`, and `add_admin` accept any single admin. The existing `Proposal`/`ProposalKind` flow covers governance operations (freeze/unfreeze, threshold change) but does not yet extend to per-payment operations. Extending quorum enforcement to those functions is an open issue.
 - **On-chain hold timeout**: No automatic release or escalation after a configurable period. This is an operational gap for the scenario in attack #10.
+- **Release pipeline enforcement is procedural, not automated** (attacks #12–#14): the second-maintainer hash verification and the tag-protection rules described in `docs/RELEASE.md` are not checked by any automated gate. An automated release workflow that builds the tagged commit, attaches the hash, and requires a reviewer approval before publishing would close this gap.
+
+---
+
+## Release and Deployment Pipeline
+
+The pipeline that turns reviewed source into deployed on-chain code is part of
+the trust boundary. Its stages and their owners:
+
+1. **CI on pull request and `main`** — builds, lints, verifies the lockfile,
+   proves the build reproducible, checks the WASM size budget, builds the
+   Docker image, lints the shell scripts, and runs both smoke jobs (see the
+   coverage description in `README.md → Continuous Integration`). Owner:
+   GitHub Actions runners; risk: attack #11.
+2. **Tag and release** — a maintainer tags a green merge commit and publishes a
+   GitHub release carrying the CI-produced WASM SHA-256. Owners: maintainers
+   with write access; approvals and verification steps are defined in
+   `docs/RELEASE.md`; risks: attacks #12 and #13.
+3. **Deployment** — a maintainer runs `deploy.sh` from the tagged commit with a
+   clean tree; the script records local and on-chain hashes in
+   `deployments/<network>.json`. Owner: the deploying maintainer's machine and
+   Stellar key; risk: attack #14.
+
+The build container used by CI and `deploy.sh` is defined by the `Dockerfile`
+and receives only a minimal context: `.dockerignore` excludes `.git`, Rust
+build directories, the `legacy/` tree, deployment records and secret-shaped
+local files from ever reaching the Docker daemon (#257).
+
 
 ---
 

@@ -18,8 +18,12 @@ env:
   WASM_SIZE_BASELINE: .wasm-size-baseline
 
 jobs:
+  # Every job sets an explicit timeout (#256). Without one, a job that hangs on
+  # the network or a Docker container burns the default six-hour runner
+  # allocation before failing.
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -44,6 +48,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -61,6 +66,7 @@ jobs:
 
   lockfile:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -78,6 +84,7 @@ jobs:
 
   reproducible-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,6 +139,7 @@ jobs:
 
   wasm-size:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -178,6 +186,7 @@ jobs:
 
   docker-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build Docker image
@@ -188,6 +197,7 @@ jobs:
 
   sdk-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -269,6 +279,7 @@ jobs:
 
   shellcheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install shellcheck
@@ -285,8 +296,15 @@ jobs:
           printf '  %s\n' "${scripts[@]}"
           shellcheck "${scripts[@]}"
 
+  # smoke-test (#255): validates the operational scripts, not the contract.
+  # It starts a pinned Stellar quickstart container, waits for its RPC endpoint,
+  # and dry-runs deploy.sh and every supported interact.sh action to prove the
+  # scripts' argument parsing, network and identity plumbing stays working. No
+  # contract is built, deployed or invoked here. The authoritative end-to-end
+  # check of contract behavior on a local network is the `smoke` job below.
   smoke-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       # Dry-run placeholders only: valid strkey shapes so interact.sh's
       # fail-closed validation accepts them; nothing is sent to a network.
@@ -353,8 +371,15 @@ jobs:
         if: always()
         run: docker rm -f stellar || true
 
+  # smoke (#255): the authoritative end-to-end contract job. It builds the
+  # wasm32v1-none artifact from the current commit, deploys it to a fresh local
+  # Stellar network, and exercises the real contract through interact.sh:
+  # initialize, admin listing, VASP registration, threshold set/get and payment
+  # submission with a payment id check. It complements `smoke-test` above,
+  # which covers only the scripts' dry-run plumbing against quickstart.
   smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
