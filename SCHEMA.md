@@ -42,7 +42,7 @@ This contract and complyrail-app previously diverged on several points. The tabl
 | Threshold logic | fail-closed: an explicitly configured threshold below the payment amount auto-releases it (`Released`); at/above that threshold, or with **no** threshold configured at all, the payment stays `Pending` (#227) | fail-closed | Aligned |
 | Attestation side | Beneficiary VASP (`to_vasp`) | Originator-side in older draft | This contract uses beneficiary-side; dashboard must be updated to match |
 | Escrow | No token transfer on-chain; status-only escrow | Escrowed tokens | Status-only model is current; token escrow is a future enhancement |
-| Wildcard rule | Not implemented | Present in older draft | Not yet implemented here; open for a follow-up issue |
+| Wildcard rule | Implemented (#52) | Present in older draft | `get_threshold` falls back to the `"*"` jurisdiction when no specific rule exists; `set_threshold` and `remove_threshold` accept `"*"` as a valid jurisdiction |
 
 ---
 
@@ -52,17 +52,18 @@ This contract and complyrail-app previously diverged on several points. The tabl
 
 ```
 PaymentRecord {
-    id:               BytesN<32>       -- canonical payment ID (SHA-256 hash, #37; NOT a counter - see "Payment Identifier Format" above)
-    from_vasp:        Address
-    to_vasp:          Address
-    beneficiary:      Address
-    asset:            Address
-    amount:           i128
-    status:           PaymentStatus    -- Pending | Released | Held | Rejected | Reclaimed
-    attestation_hash: Option<BytesN<32>>
-    ivms_version:     Option<String>
-    created_at:       u64              -- ledger timestamp
-    resolved_at:      Option<u64>      -- ledger timestamp, set on release/reject/reclaim
+    id:                BytesN<32>       -- canonical payment ID (SHA-256 hash, #37; NOT a counter - see "Payment Identifier Format" above)
+    from_vasp:         Address
+    to_vasp:           Address
+    beneficiary:       Address
+    asset:             Address
+    amount:            i128
+    status:            PaymentStatus    -- Pending | Released | Held | Rejected | Reclaimed
+    attestation_hash:  Option<BytesN<32>>
+    ivms_version:      Option<String>
+    created_at:        u64              -- ledger timestamp
+    resolved_at:       Option<u64>      -- ledger timestamp; set on release, reject, reclaim, attestation, and auto-release (below-threshold)
+    resolution_reason: Option<String>   -- admin-supplied reason for a manual release or rejection (#40)
 }
 ```
 
@@ -72,13 +73,14 @@ PaymentRecord {
 
 ```
 VaspEntry {
-    address:     Address
-    name:        String
+    address:      Address
+    name:         String
     jurisdiction: String              -- ISO 3166-1 alpha-2 (e.g. "US", "GB"); enforced on write (#180)
-    public_key:  BytesN<32>
-    status:      VaspStatus           -- Active | Suspended | Revoked
-    added_at:    u64
-    expires_at:  Option<u64>          -- ledger timestamp; None means no expiry
+    public_key:   BytesN<32>
+    status:       VaspStatus          -- Active | Suspended | Revoked
+    added_at:     u64
+    expires_at:   Option<u64>         -- ledger timestamp; None means no expiry
+    updated_at:   u64                 -- ledger timestamp of the last change to this registration (#48)
 }
 ```
 
@@ -99,7 +101,7 @@ A `Held` payment can therefore always be resolved: it resumes automatically on r
 
 ### ThresholdConfig
 
-Thresholds are stored in a `Map<String, i128>` keyed by `"<asset_address>:<jurisdiction>"`. Amounts are in the asset's smallest unit (stroops for XLM-equivalent assets).
+Each threshold rule is stored as a separate ledger entry under a tuple key `(symbol "thr", asset: Address, jurisdiction: String)` (#55). There is no single `Map` for all rules — each rule is read and written independently, so updating one rule does not rewrite the others. Amounts are in the asset's smallest unit (stroops for XLM-equivalent assets).
 
 ### Jurisdiction code validation (#180)
 
