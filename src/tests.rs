@@ -30,11 +30,22 @@ fn register(
     vasp: &Address,
     expiry_days: Option<u64>,
 ) {
+    register_with_jurisdiction(env, client, admin, vasp, "US", expiry_days);
+}
+
+fn register_with_jurisdiction(
+    env: &Env,
+    client: &ComplyRailContractClient,
+    admin: &Address,
+    vasp: &Address,
+    jurisdiction: &str,
+    expiry_days: Option<u64>,
+) {
     client.register_vasp(
         admin,
         vasp,
         &String::from_str(env, "Test VASP"),
-        &String::from_str(env, "US"),
+        &String::from_str(env, jurisdiction),
         &BytesN::from_array(env, &[1u8; 32]),
         &expiry_days,
     );
@@ -118,6 +129,46 @@ fn test_below_threshold_auto_release() {
     let record = client.get_payment(&payment_id).unwrap();
     assert_eq!(record.status, PaymentStatus::Released);
     assert_eq!(record.amount, amount);
+}
+
+#[test]
+fn test_payment_uses_beneficiary_vasp_jurisdiction_threshold() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    let originator_jurisdiction = String::from_str(&env, "US");
+    let beneficiary_jurisdiction = String::from_str(&env, "GB");
+
+    register_with_jurisdiction(&env, &client, &admin, &from_vasp, "US", None);
+    register_with_jurisdiction(&env, &client, &admin, &to_vasp, "GB", None);
+    client.set_threshold(
+        &admin,
+        &asset,
+        &originator_jurisdiction,
+        &(THRESHOLD / 2),
+    );
+    client.set_threshold(
+        &admin,
+        &asset,
+        &beneficiary_jurisdiction,
+        &(THRESHOLD * 2),
+    );
+
+    let payment_id = client.submit_payment(
+        &from_vasp,
+        &to_vasp,
+        &beneficiary,
+        &asset,
+        &THRESHOLD,
+    );
+
+    assert_eq!(
+        client.get_payment(&payment_id).unwrap().status,
+        PaymentStatus::Released,
+        "the beneficiary's threshold auto-releases this amount; the originator's would leave it pending"
+    );
 }
 
 #[test]
