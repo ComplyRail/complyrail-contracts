@@ -81,18 +81,47 @@ fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
 
     // Every key the registry stores under, encoded as XDR so it can be compared
     // byte-for-byte with payment ids regardless of the key's Rust type.
+    // Built from the keys the contract actually writes (#89):
+    //   instance: init, frozen, admins, admin (per-admin), min_appr, vasps, pay_ids, prop (per-proposal), pidx (pidxcnt/pidxpg prefix)
+    //   persistent: counter, vasp entries (per-address), payment entries (per-id), att_hash (per-hash)
+    //   tuple-key prefixes: thr (threshold per asset+jurisdiction), pidx (pidxcnt/pidxpg), admin (per-admin), prop (per-proposal)
+    // Note: "thresh" was listed in the original but is not a key the contract uses; the actual
+    // threshold key is a 3-tuple (thr, asset, jurisdiction) — checked via prefix below (#89).
     let mut registry_keys: HashSet<std::vec::Vec<u8>> = HashSet::new();
     for addr in vasps.iter().chain([&admin, &asset, &contract_id]) {
         registry_keys.insert(bytes_to_vec(&addr.clone().to_xdr(&env)));
     }
     for sym in [
+        symbol_short!("init"),
+        symbol_short!("frozen"),
         symbol_short!("admins"),
+        symbol_short!("admin"),
         symbol_short!("min_appr"),
-        symbol_short!("thresh"),
+        symbol_short!("vasps"),
+        symbol_short!("pay_ids"),
+        symbol_short!("prop"),
         symbol_short!("counter"),
+        symbol_short!("pidxcnt"),
+        symbol_short!("pidxpg"),
     ] {
         registry_keys.insert(bytes_to_vec(&sym.to_xdr(&env)));
     }
+    // Tuple-key prefixes: a payment id must not equal the XDR of any prefix symbol
+    // used to build tuple storage keys (thr, admin, prop, pidxcnt, pidxpg) (#89).
+    // The full tuple key differs from a bare payment id, but the prefix itself must
+    // not collide to rule out accidental overlap.
+    let tuple_prefix_syms = [
+        symbol_short!("thr"),
+        symbol_short!("admin"),
+        symbol_short!("prop"),
+        symbol_short!("pidxcnt"),
+        symbol_short!("pidxpg"),
+        symbol_short!("att_hash"),
+    ];
+    let tuple_prefix_encodings: std::vec::Vec<std::vec::Vec<u8>> = tuple_prefix_syms
+        .iter()
+        .map(|s| bytes_to_vec(&s.to_xdr(&env)))
+        .collect();
 
     let n = iterations();
     println!("payment_id_fuzz seed={SEED:#018x} iterations={n}");
@@ -117,6 +146,13 @@ fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
             !registry_keys.contains(&bytes_to_vec(&id.clone().to_xdr(&env))),
             "payment id key encoding equals a registry key at iteration {i}"
         );
+        // A payment id must not equal any tuple-key prefix (#89).
+        for prefix in &tuple_prefix_encodings {
+            assert!(
+                raw.as_slice() != prefix.as_slice(),
+                "payment id equals a tuple-key prefix at iteration {i}"
+            );
+        }
 
         let record = client.get_payment(&id).expect("payment not stored under its id");
         assert_eq!(record.id, id);
