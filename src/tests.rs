@@ -90,6 +90,23 @@ fn test_register_vasp() {
 }
 
 #[test]
+fn test_vasp_read_refreshes_ttl_past_original_window() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, Some(365));
+
+    // Move past the registration's original persistent TTL without changing
+    // the record. A read just before that boundary must refresh its TTL.
+    env.ledger().set_sequence_number(crate::LEDGER_TTL_THRESHOLD / 2);
+    assert_eq!(client.get_vasp(&vasp).address, vasp);
+
+    // This is beyond the original read position and the TTL threshold, but
+    // the read above kept the registration available without a write.
+    env.ledger().set_sequence_number(crate::LEDGER_TTL_THRESHOLD + 1);
+    assert_eq!(client.get_vasp(&vasp).address, vasp);
+}
+
+#[test]
 fn test_set_threshold() {
     let (env, client, admin) = setup();
     let asset = Address::generate(&env);

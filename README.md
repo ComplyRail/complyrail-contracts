@@ -21,6 +21,12 @@ Threshold jurisdiction: the threshold is looked up by the **beneficiary (receivi
 - **Admin Controls** — An admin list with a configurable multi-admin approval threshold. When `min_appr > 1`, sensitive governance operations (freeze/unfreeze registry, change approval threshold) require that many admin approvals before they execute. Routine per-payment operations (release, reject, register VASP) remain single-admin.
 - **Event Emission** — Each state-changing call emits a Soroban event (see [EVENT\_SCHEMA.md](EVENT_SCHEMA.md)).
 
+### Persistent storage TTL policy
+
+Soroban persistent entries have a ledger-based TTL that is separate from a VASP registration's business expiry. VASP records and payment-index pages are extended on writes, on the read paths used by payment submission, and when their public getters are called. Indexers and operators can also call `bump_vasp_ttl(vasp)` and `bump_payment_index_ttl(vasp, as_sender)` without authentication; these calls only refresh storage liveness and never renew a registration or change contract state.
+
+The current storage extension window is 500,000 ledgers after a record approaches its 100,000-ledger threshold. This is intentionally not treated as a substitute for registration renewal: the maximum permitted registration expiry is 3,650 days (10 years), and callers must periodically read or bump active VASPs and their indexes often enough to remain within the network's ledger TTL policy. A registration's `expires_at` remains authoritative for payment eligibility.
+
 ## Current Limitations
 
 - **No fund escrow** — The contract records payment intent and compliance state; it does not hold or move tokens. Actual fund movement must be implemented by the caller.
