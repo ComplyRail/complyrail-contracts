@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [v2.0.0]
 
 ### Fixed
 - `EVENT_SCHEMA.md`'s `pay_sub` trigger now matches the code and README: with no threshold configured the payment stays `Pending` (fail-closed); only an explicitly configured threshold below the payment amount auto-releases it (#227). `SCHEMA.md`'s reconciled threshold row states the same rule explicitly.

@@ -451,7 +451,13 @@ This table lists every message emitted by an `assert!`, `panic!`, or `expect` in
 
 ## Payment ID Format
 
-Payment IDs are `BytesN<32>`. Since #37 they are the SHA-256 digest of an internal counter together with the ledger timestamp and sequence, so they are not sequential and bytes 0–7 are hash output, not a raw counter. See `SCHEMA.md` ("Payment Identifier Format", #189) for the full description and the legacy `payment_id_to_u64` compatibility note.
+Payment IDs are `BytesN<32>`. Each ID is the SHA-256 digest of the internal
+submission counter, the ledger timestamp, and the ledger sequence number at
+the time of submission (see `generate_payment_id` in `src/lib.rs`). IDs are
+therefore non-sequential and not guessable from the counter alone. Integrators
+must look up payment IDs through the on-chain indexes (`get_payments_by_vasp`,
+`get_payments_by_vasp_page`) rather than attempting to derive them from any
+counter value.
 
 ---
 
