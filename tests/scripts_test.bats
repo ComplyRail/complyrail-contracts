@@ -72,6 +72,19 @@ setup() {
   printf '%s' "$output" | grep -q "\[dry-run\] stellar contract deploy --wasm .* --network public"
 }
 
+@test "deploy.sh works when run from another working directory (#278)" {
+  local other
+  other="$(mktemp -d)"
+  run bash -c 'cd "$1" && "$2" testnet --yes --dry-run' _ "$other" "$DEPLOY"
+  rm -rf "$other"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | grep -q "\[dry-run\] stellar contract deploy"
+  # The Docker mount must point at the repository, not the caller's directory.
+  if command -v docker >/dev/null 2>&1; then
+    printf '%s' "$output" | grep -Fq -- "-v $REPO_ROOT:/workspace"
+  fi
+}
+
 # --------------------------------------------------------------------------
 # interact.sh: argument parsing
 # --------------------------------------------------------------------------
