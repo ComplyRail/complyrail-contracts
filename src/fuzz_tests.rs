@@ -9,7 +9,9 @@
 //! scheduled workflow (.github/workflows/fuzz.yml) sets
 //! `PAYMENT_ID_FUZZ_ITERATIONS` for longer campaigns, and prints a
 //! machine-readable `payment_id_fuzz seed=... iterations=...` line so failures
-//! can be reproduced from the captured log.
+//! can be reproduced from the captured log. A value that is set but does not
+//! parse as a positive integer fails the run instead of silently using the
+//! default.
 
 use crate::{ComplyRailContract, ComplyRailContractClient, PaymentStatus};
 use soroban_sdk::{
@@ -40,11 +42,37 @@ impl XorShift64 {
     }
 }
 
+const ITERATIONS_VAR: &str = "PAYMENT_ID_FUZZ_ITERATIONS";
+
+/// Resolves the iteration count from the raw value of `ITERATIONS_VAR`.
+///
+/// An unset variable selects `DEFAULT_ITERATIONS`. A variable that is set but
+/// is not a positive integer is an error: silently falling back to the
+/// default would make a mistyped long campaign look like it ran.
+fn parse_iterations(raw: Option<&str>) -> Result<u32, std::string::String> {
+    let Some(raw) = raw else {
+        return Ok(DEFAULT_ITERATIONS);
+    };
+    match raw.trim().parse::<u32>() {
+        Ok(0) => Err(std::format!(
+            "{ITERATIONS_VAR}=\"{raw}\" must be a positive integer, got 0"
+        )),
+        Ok(n) => Ok(n),
+        Err(e) => Err(std::format!(
+            "{ITERATIONS_VAR}=\"{raw}\" is not a valid positive integer: {e}"
+        )),
+    }
+}
+
 fn iterations() -> u32 {
-    std::env::var("PAYMENT_ID_FUZZ_ITERATIONS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_ITERATIONS)
+    let raw = match std::env::var(ITERATIONS_VAR) {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(v)) => {
+            panic!("{ITERATIONS_VAR} is not valid UTF-8: {v:?}")
+        }
+    };
+    parse_iterations(raw.as_deref()).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn bytes_to_vec(bytes: &Bytes) -> std::vec::Vec<u8> {
@@ -183,4 +211,28 @@ fn fuzz_payment_ids_are_unique_and_never_collide_with_registry_keys() {
             sent_per_vasp[idx]
         );
     }
+}
+
+#[test]
+fn parse_iterations_defaults_when_unset() {
+    assert_eq!(parse_iterations(None), Ok(DEFAULT_ITERATIONS));
+}
+
+#[test]
+fn parse_iterations_accepts_positive_integers() {
+    assert_eq!(parse_iterations(Some("1")), Ok(1));
+    assert_eq!(parse_iterations(Some(" 100000 ")), Ok(100_000));
+}
+
+#[test]
+fn parse_iterations_rejects_values_that_do_not_parse() {
+    for bad in ["", "abc", "10k", "-5", "1.5", "99999999999"] {
+        let err = parse_iterations(Some(bad)).unwrap_err();
+        assert!(err.contains(ITERATIONS_VAR), "error for {bad:?}: {err}");
+    }
+}
+
+#[test]
+fn parse_iterations_rejects_zero() {
+    assert!(parse_iterations(Some("0")).is_err());
 }
