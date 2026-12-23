@@ -310,22 +310,29 @@ echo ""
 
 # Confirmation prompt before irreversible public (mainnet) actions
 if [ "$NETWORK" = "public" ]; then
-  echo "⚠️  WARNING: You are about to perform an action on the PUBLIC (mainnet) network."
-  echo "📋 Contract ID: $CONTRACT_ID"
-  echo "👤 Signer: $SIGNER"
-  echo "🎬 Action: $ACTION"
-  echo ""
-  if [ "$ASSUME_YES" = true ]; then
-    echo "✅ --yes passed, skipping confirmation"
-  else
-    printf "Type 'public' to confirm: "
-    read -r CONFIRMATION
-    if [ "$CONFIRMATION" != "public" ]; then
-      echo "❌ Confirmation failed (got '$CONFIRMATION'). Aborting."
-      exit 1
-    fi
-  fi
-  echo ""
+  case "$ACTION" in
+    status|get-threshold)
+      # Read-only actions do not mutate on-chain state
+      ;;
+    *)
+      echo "⚠️  WARNING: You are about to perform an action on the PUBLIC (mainnet) network."
+      echo "📋 Contract ID: $CONTRACT_ID"
+      echo "👤 Signer: $SIGNER"
+      echo "🎬 Action: $ACTION"
+      echo ""
+      if [ "$ASSUME_YES" = true ]; then
+        echo "✅ --yes passed, skipping confirmation"
+      else
+        printf "Type 'public' to confirm: "
+        read -r CONFIRMATION
+        if [ "$CONFIRMATION" != "public" ]; then
+          echo "❌ Confirmation failed (got '$CONFIRMATION'). Aborting."
+          exit 1
+        fi
+      fi
+      echo ""
+      ;;
+  esac
 fi
 
 # Run a stellar command, or just print it in dry-run mode
