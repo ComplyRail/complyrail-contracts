@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# Cancel superseded runs without cancelling another workflow or ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 # Least-privilege default: every job gets read-only repo access unless it
 # declares a wider scope in its own `permissions` block (#205).
 permissions:
