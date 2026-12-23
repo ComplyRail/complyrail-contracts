@@ -13,6 +13,7 @@
 # comparing, so the doc can render an escaped quote inside a message (the
 # jurisdiction validation message contains (e.g. "US")) without the check
 # failing on the escaping difference.
+# shellcheck disable=SC1003,SC2016
 
 set -euo pipefail
 

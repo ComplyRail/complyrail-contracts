@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The grep/sed patterns below intentionally match literal $(pwd) and $DEPLOYMENT_FILE.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
