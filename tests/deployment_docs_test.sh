@@ -14,6 +14,7 @@ case "${1:-}" in
     fi
     ;;
   282)
+    # shellcheck disable=SC2016 # fixed literal text to search for
     count=$(grep -F -c 'docker run --rm -v "$(pwd)":/workspace complyrail-build:latest' "$DEPLOYMENT_DOC" || true)
     if [[ "$count" -ne 2 ]]; then
       echo "Expected both Docker commands to quote the current working directory" >&2
@@ -28,6 +29,7 @@ case "${1:-}" in
     ;;
   284)
     template_fields=$(jq -r 'keys | sort | join(" ")' "$TESTNET_TEMPLATE")
+    # shellcheck disable=SC2016 # sed pattern contains literal dollar signs
     output_fields=$(sed -n '/cat > "\$DEPLOYMENT_FILE" <<JSON/,/^JSON$/p' "$DEPLOY_SCRIPT" \
       | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p' | sort | tr '\n' ' ' | sed 's/ $//')
     if [[ "$template_fields" != "$output_fields" ]]; then

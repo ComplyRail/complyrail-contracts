@@ -29,6 +29,7 @@ usage() {
   echo ""
   echo "  register-vasp <caller> <vasp> <name> <jurisdiction> <public_key> <expiry_days>"
   echo "      Register a VASP. public_key must be 64 hex characters."
+  echo "      expiry_days must be a positive integer (1-3650)."
   echo ""
   echo "  submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> <amount>"
   echo "      Submit a payment. amount must be a positive integer (> 0)."
@@ -417,6 +418,21 @@ case "$ACTION" in
     # #217 — PUBLIC_KEY must be exactly 64 hex characters
     if ! [[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
       echo "❌ Error: public_key must be exactly 64 hex characters (got '${#PUBLIC_KEY}' characters)"
+      exit 1
+    fi
+
+    # #275 — expiry_days must be a positive integer within the contract's
+    # MAX_EXPIRY_DAYS limit, so bad values fail before a transaction is sent.
+    if ! [[ "$EXPIRY_DAYS" =~ ^[0-9]+$ ]]; then
+      echo "❌ Error: expiry_days must be a positive integer greater than 0 (got '$EXPIRY_DAYS')"
+      exit 1
+    fi
+    if [ "${#EXPIRY_DAYS}" -gt 4 ] || [ "$EXPIRY_DAYS" -gt 3650 ]; then
+      echo "❌ Error: expiry_days must be at most 3650 (MAX_EXPIRY_DAYS) (got '$EXPIRY_DAYS')"
+      exit 1
+    fi
+    if [ "$EXPIRY_DAYS" -le 0 ]; then
+      echo "❌ Error: expiry_days must be a positive integer greater than 0 (got '$EXPIRY_DAYS')"
       exit 1
     fi
 

@@ -410,6 +410,7 @@ This table lists every message emitted by an `assert!`, `panic!`, or `expect` in
 | `"expiry_days exceeds MAX_EXPIRY_DAYS"` | `register_vasp` | `expiry_days` is greater than 3650 (#178) |
 | `"expiry overflow"` | `register_vasp`, `renew_vasp_registration` | checked multiplication/addition overflows while computing `expires_at` (emitted by `expect`) |
 | `"unauthorized: only admin or the vasp may renew"` | `renew_vasp_registration` | `caller` is neither an admin nor the VASP being renewed |
+| `"extension_days must be positive"` | `renew_vasp_registration` | `extension_days == 0` (#245) |
 | `"vasp not found"` | `renew_vasp_registration`, `set_vasp_expiry_seconds`, `update_vasp_status` | no entry exists for the given VASP address (emitted by `expect`) |
 | `"vasp not active"` | `renew_vasp_registration` | the VASP's status is not `Active` (#173) |
 | `"expires_in_seconds must be positive"` | `set_vasp_expiry_seconds` | `expires_in_seconds == 0` (#176) |
@@ -446,6 +447,7 @@ This table lists every message emitted by an `assert!`, `panic!`, or `expect` in
 | `"only the sender can reclaim"` | `reclaim_payment` | `from_vasp` is not the payment's original sender |
 | `"payment not reclaimable"` | `reclaim_payment` | payment status is neither `Pending` nor `Held` (#160) |
 | `"payment deadline has not passed"` | `reclaim_payment` | current ledger timestamp ≤ `created_at + PAYMENT_WINDOW_SECS` |
+| `"payment_ids exceeds MAX_PRUNE_BATCH"` | `prune_resolved_payments` | `payment_ids` contains more than `MAX_PRUNE_BATCH` entries |
 
 ---
 
