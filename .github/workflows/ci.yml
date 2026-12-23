@@ -230,12 +230,37 @@ jobs:
           echo "Resolved soroban-sdk version:"
           cargo tree -i soroban-sdk 2>&1 || echo "soroban-sdk not found in dependency tree"
       - name: Check SDK lock entry against base commit
-        if: github.event_name == 'pull_request'
+        # Runs on pull requests (base vs head) and on pushes (the commit before
+        # the push vs the pushed commit), so a direct push to main, including
+        # one by an admin bypassing branch protection, is checked too (#271).
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE_SHA}"
+            HEAD_SHA="${PR_HEAD_SHA}"
+          else
+            HEAD_SHA="${PUSH_HEAD_SHA}"
+            BASE_SHA="${PUSH_BEFORE_SHA:-}"
+            # A new branch reports an all-zero "before", and a force push can
+            # report a commit that is no longer in the history. In both cases
+            # compare with the pushed commit's parent instead.
+            if [ -z "${BASE_SHA}" ] \
+              || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ] \
+              || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              if ! BASE_SHA="$(git rev-parse --verify "${HEAD_SHA}^" 2>/dev/null)"; then
+                echo "Pushed commit ${HEAD_SHA} has no parent; nothing to compare."
+                exit 0
+              fi
+            fi
+          fi
+          echo "Comparing soroban-sdk lock entry: ${BASE_SHA} -> ${HEAD_SHA} (${EVENT_NAME})"
 
           extract_sdk_entry() {
             # Extract the Cargo.lock package entry for soroban-sdk from a given ref.
@@ -283,7 +308,7 @@ jobs:
             exit 0
           fi
 
-          echo "::error::soroban-sdk lock entry changed without an [sdk-bump] marker in any commit message between base and head."
+          echo "::error::soroban-sdk lock entry changed without an [sdk-bump] marker in any commit message between ${BASE_SHA} and ${HEAD_SHA} (${EVENT_NAME})."
           exit 1
 
   event-schema:
