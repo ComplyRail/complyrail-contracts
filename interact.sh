@@ -29,6 +29,7 @@ usage() {
   echo ""
   echo "  register-vasp <caller> <vasp> <name> <jurisdiction> <public_key> <expiry_days>"
   echo "      Register a VASP. public_key must be 64 hex characters."
+  echo "      expiry_days must be a positive integer (1-3650)."
   echo ""
   echo "  submit-payment <from_vasp> <to_vasp> <beneficiary> <asset> <amount>"
   echo "      Submit a payment. amount must be a positive integer (> 0)."
@@ -203,7 +204,7 @@ if [ "$DRY_RUN" = false ]; then
 fi
 
 # Validate a Stellar strkey by its format and CRC16-XModem checksum.
-# Usage: validate_strkey <value> <expected-kind: account|contract> <arg-name>
+# Usage: validate_strkey <value> <expected-kind: account|contract|address> <arg-name>
 validate_strkey() {
   local value="$1"
   local kind="$2"
@@ -224,6 +225,12 @@ validate_strkey() {
     contract)
       if ! [[ "$value" =~ ^C[A-Z2-7]{55}$ ]]; then
         echo "❌ Error: '$value' is not a valid contract strkey ($name)"
+        exit 1
+      fi
+      ;;
+    address)
+      if ! [[ "$value" =~ ^[GC][A-Z2-7]{55}$ ]]; then
+        echo "❌ Error: '$value' is not a valid account or contract strkey ($name)"
         exit 1
       fi
       ;;
@@ -304,22 +311,29 @@ echo ""
 
 # Confirmation prompt before irreversible public (mainnet) actions
 if [ "$NETWORK" = "public" ]; then
-  echo "⚠️  WARNING: You are about to perform an action on the PUBLIC (mainnet) network."
-  echo "📋 Contract ID: $CONTRACT_ID"
-  echo "👤 Signer: $SIGNER"
-  echo "🎬 Action: $ACTION"
-  echo ""
-  if [ "$ASSUME_YES" = true ]; then
-    echo "✅ --yes passed, skipping confirmation"
-  else
-    printf "Type 'public' to confirm: "
-    read -r CONFIRMATION
-    if [ "$CONFIRMATION" != "public" ]; then
-      echo "❌ Confirmation failed (got '$CONFIRMATION'). Aborting."
-      exit 1
-    fi
-  fi
-  echo ""
+  case "$ACTION" in
+    status|get-threshold)
+      # Read-only actions do not mutate on-chain state
+      ;;
+    *)
+      echo "⚠️  WARNING: You are about to perform an action on the PUBLIC (mainnet) network."
+      echo "📋 Contract ID: $CONTRACT_ID"
+      echo "👤 Signer: $SIGNER"
+      echo "🎬 Action: $ACTION"
+      echo ""
+      if [ "$ASSUME_YES" = true ]; then
+        echo "✅ --yes passed, skipping confirmation"
+      else
+        printf "Type 'public' to confirm: "
+        read -r CONFIRMATION
+        if [ "$CONFIRMATION" != "public" ]; then
+          echo "❌ Confirmation failed (got '$CONFIRMATION'). Aborting."
+          exit 1
+        fi
+      fi
+      echo ""
+      ;;
+  esac
 fi
 
 # Run a stellar command, or just print it in dry-run mode
@@ -361,6 +375,20 @@ case "$ACTION" in
       --network "$NETWORK" \
       -- get_admins
     echo ""
+    echo "🧊 Registry frozen:"
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- is_registry_frozen
+    echo ""
+    echo "🔢 Approval threshold:"
+    run_stellar contract invoke \
+      --id "$CONTRACT_ID" \
+      --source "$SIGNER" \
+      --network "$NETWORK" \
+      -- get_approval_threshold
+    echo ""
     echo "🏦 Registered VASPs:"
     run_stellar contract invoke \
       --id "$CONTRACT_ID" \
@@ -385,11 +413,26 @@ case "$ACTION" in
     require_arg "$EXPIRY_DAYS" "expiry_days"
 
     validate_strkey "$CALLER" account caller
-    validate_strkey "$VASP" account vasp
+    validate_strkey "$VASP" address vasp
 
     # #217 — PUBLIC_KEY must be exactly 64 hex characters
     if ! [[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
       echo "❌ Error: public_key must be exactly 64 hex characters (got '${#PUBLIC_KEY}' characters)"
+      exit 1
+    fi
+
+    # #275 — expiry_days must be a positive integer within the contract's
+    # MAX_EXPIRY_DAYS limit, so bad values fail before a transaction is sent.
+    if ! [[ "$EXPIRY_DAYS" =~ ^[0-9]+$ ]]; then
+      echo "❌ Error: expiry_days must be a positive integer greater than 0 (got '$EXPIRY_DAYS')"
+      exit 1
+    fi
+    if [ "${#EXPIRY_DAYS}" -gt 4 ] || [ "$EXPIRY_DAYS" -gt 3650 ]; then
+      echo "❌ Error: expiry_days must be at most 3650 (MAX_EXPIRY_DAYS) (got '$EXPIRY_DAYS')"
+      exit 1
+    fi
+    if [ "$EXPIRY_DAYS" -le 0 ]; then
+      echo "❌ Error: expiry_days must be a positive integer greater than 0 (got '$EXPIRY_DAYS')"
       exit 1
     fi
 
@@ -429,8 +472,8 @@ case "$ACTION" in
     require_arg "$ASSET" "asset"
     require_arg "$AMOUNT" "amount"
 
-    validate_strkey "$FROM_VASP" account from_vasp
-    validate_strkey "$TO_VASP" account to_vasp
+    validate_strkey "$FROM_VASP" address from_vasp
+    validate_strkey "$TO_VASP" address to_vasp
     validate_strkey "$BENEFICIARY" account beneficiary
     validate_strkey "$ASSET" contract asset
 
@@ -665,7 +708,7 @@ case "$ACTION" in
       i=$((i+1))
     done
 
-    validate_strkey "$VASP_ADDRESS" account --vasp-address
+    validate_strkey "$VASP_ADDRESS" address --vasp-address
     require_arg "$STATUS" "--status"
 
     echo "Updating VASP status..."
