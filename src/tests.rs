@@ -2897,7 +2897,7 @@ fn test_proposal_events_include_ids_callers_and_approval_count() {
     assert_eq!(evt_id, proposal_id);
     assert_eq!(evt_proposer, admin);
 
-    assert!(!client.approve_action(&second_admin, &proposal_id).unwrap());
+    assert!(!client.approve_action(&second_admin, &proposal_id));
     let (topic, data) = last_event_topic_and_data(&env);
     assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_apr"));
     let (evt_id, evt_caller, evt_approvals): (u32, Address, u32) =
@@ -2906,7 +2906,7 @@ fn test_proposal_events_include_ids_callers_and_approval_count() {
     assert_eq!(evt_caller, second_admin);
     assert_eq!(evt_approvals, 2);
 
-    assert!(client.approve_action(&third_admin, &proposal_id).unwrap());
+    assert!(client.approve_action(&third_admin, &proposal_id));
     let (topic, data) = last_event_topic_and_data(&env);
     assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_exe"));
     let (evt_id, evt_caller): (u32, Address) =
