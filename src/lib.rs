@@ -388,6 +388,20 @@ impl ComplyRailContract {
             .unwrap_or_else(|| soroban_sdk::Vec::new(&env))
     }
 
+    /// Permissionlessly refresh the persistent TTL of a VASP registration.
+    /// Missing entries are ignored so stale keep-alive calls are harmless.
+    pub fn bump_vasp_ttl(env: Env, vasp: Address) {
+        if env.storage().persistent().has(&vasp) {
+            env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        }
+    }
+
+    /// Permissionlessly refresh one VASP payment index, including its count
+    /// entry and all existing fixed-size pages.
+    pub fn bump_payment_index_ttl(env: Env, vasp: Address, as_sender: bool) {
+        Self::bump_index_ttl(&env, &vasp, as_sender);
+    }
+
     pub fn renew_vasp_registration(env: Env, caller: Address, vasp: Address, extension_days: u64) {
         caller.require_auth();
         assert!(
@@ -605,6 +619,7 @@ impl ComplyRailContract {
     }
 
     pub fn get_threshold(env: Env, asset: Address, jurisdiction: String) -> Option<i128> {
+        Self::bump_instance_ttl(&env);
         // A rule set for jurisdiction "*" applies wherever no specific rule exists (#52).
         if let Some(amount) =
             env.storage()
@@ -628,6 +643,7 @@ impl ComplyRailContract {
         let key = (symbol_short!("thr"), asset.clone(), jurisdiction.clone());
         assert!(env.storage().instance().has(&key), "threshold not found");
         env.storage().instance().remove(&key);
+        Self::bump_instance_ttl(&env);
 
         env.events()
             .publish((symbol_short!("thr_del"),), (asset, caller, jurisdiction));
@@ -829,6 +845,7 @@ impl ComplyRailContract {
         vasp_address: Address,
         as_sender: bool,
     ) -> soroban_sdk::Vec<BytesN<32>> {
+        Self::bump_index_ttl(&env, &vasp_address, as_sender);
         // Read the per-VASP index instead of scanning every payment (#62),
         // now stored in fixed-size pages instead of one ever-growing Vec
         // (#187). Same external behavior as before: every ID for this VASP,
@@ -877,6 +894,7 @@ impl ComplyRailContract {
         start: u32,
         limit: u32,
     ) -> (soroban_sdk::Vec<BytesN<32>>, Option<u32>) {
+        Self::bump_index_ttl(&env, &vasp_address, as_sender);
         let limit = limit.min(MAX_PAGE_LIMIT);
         let count: u32 = env
             .storage()
@@ -1411,6 +1429,25 @@ impl ComplyRailContract {
     /// match a VASP's real jurisdiction (#180). `set_threshold` and
     /// `remove_threshold` also accept the "*" wildcard (#52); `register_vasp`
     /// does not, since a VASP's own jurisdiction is never a wildcard.
+    fn bump_instance_ttl(env: &Env) {
+        env.storage().instance().extend_ttl(LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+    }
+
+    fn bump_index_ttl(env: &Env, vasp: &Address, as_sender: bool) {
+        let count_key = (symbol_short!("pidxcnt"), vasp.clone(), as_sender);
+        let Some(count) = env.storage().persistent().get::<_, u32>(&count_key) else {
+            return;
+        };
+        env.storage().persistent().extend_ttl(&count_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        let page_count = if count == 0 { 0 } else { (count - 1) / PIDX_PAGE_SIZE + 1 };
+        for page_num in 0..page_count {
+            let page_key = (symbol_short!("pidxpg"), vasp.clone(), as_sender, page_num);
+            if env.storage().persistent().has(&page_key) {
+                env.storage().persistent().extend_ttl(&page_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+            }
+        }
+    }
+
     fn validate_jurisdiction(env: &Env, jurisdiction: &String, allow_wildcard: bool) {
         if allow_wildcard && jurisdiction == &String::from_str(env, "*") {
             return;
