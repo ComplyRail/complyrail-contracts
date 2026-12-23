@@ -300,9 +300,13 @@ if [ "$DRY_RUN" = false ]; then
   GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
   DEPLOYED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
+  # rpcUrl and networkPassphrase record the endpoint and passphrase this run
+  # actually used (#279), so a record can be checked against its network.
   cat > "$DEPLOYMENT_FILE" <<JSON
 {
   "network": "$NETWORK",
+  "rpcUrl": "$SOROBAN_RPC_URL",
+  "networkPassphrase": "$SOROBAN_NETWORK_PASSPHRASE",
   "contractId": "$CONTRACT_ID",
   "admin": "$ADMIN_ADDR",
   "localWasmHash": "$LOCAL_WASM_HASH",
