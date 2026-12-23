@@ -1,7 +1,7 @@
 use crate::types::{PaymentStatus, VaspStatus, ProposalKind};
 use crate::{ComplyRailContract, ComplyRailContractClient};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _, Logs as _},
     Address, BytesN, Env, String,
 };
 
@@ -289,10 +289,16 @@ fn test_reregister_revoked_vasp_fails_and_status_survives() {
         &vasp,
         &String::from_str(&env, "Test VASP"),
         &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[0u8; 32]),
+        &BytesN::from_array(&env, &[7u8; 32]),
         &None,
     );
     assert!(result.is_err());
+    // The host records the native panic even though try_register_vasp returns an error.
+    assert!(env
+        .logs()
+        .all()
+        .iter()
+        .any(|log| log.contains("caught panic 'vasp already registered'")));
 
     let after = client.get_vasp(&vasp);
     assert_eq!(after.status, VaspStatus::Revoked);
@@ -313,10 +319,16 @@ fn test_reregister_suspended_vasp_fails_and_status_survives() {
         &vasp,
         &String::from_str(&env, "Test VASP"),
         &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[0u8; 32]),
+        &BytesN::from_array(&env, &[7u8; 32]),
         &None,
     );
     assert!(result.is_err());
+    // The host records the native panic even though try_register_vasp returns an error.
+    assert!(env
+        .logs()
+        .all()
+        .iter()
+        .any(|log| log.contains("caught panic 'vasp already registered'")));
     assert_eq!(client.get_vasp(&vasp).status, VaspStatus::Suspended);
 }
 
@@ -538,17 +550,23 @@ fn test_status_transition_matrix() {
 
 #[test]
 fn test_admin_cannot_be_registered_as_vasp() {
-    let (_env, client, admin) = setup();
-    let name = String::from_str(&_env, "Admin VASP");
+    let (env, client, admin) = setup();
+    let name = String::from_str(&env, "Admin VASP");
     let result = client.try_register_vasp(
         &admin,
         &admin,
         &name,
-        &String::from_str(&_env, "US"),
-        &BytesN::from_array(&_env, &[0u8; 32]),
+        &String::from_str(&env, "US"),
+        &BytesN::from_array(&env, &[7u8; 32]),
         &None,
     );
     assert!(result.is_err());
+    // The host records the native panic even though try_register_vasp returns an error.
+    assert!(env
+        .logs()
+        .all()
+        .iter()
+        .any(|log| log.contains("caught panic 'an admin cannot be registered as a vasp'")));
 }
 
 #[test]
