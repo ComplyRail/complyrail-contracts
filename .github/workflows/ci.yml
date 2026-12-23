@@ -111,9 +111,16 @@ jobs:
         with:
           toolchain: 1.85.0
           targets: ${{ env.WASM_TARGET }}
-      - name: Build WASM (first pass)
-        run: |
-          cargo build --locked --release --target "$WASM_TARGET" --target-dir target-repro-1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: complyrail_contracts-wasm
+          path: target-repro-1/${{ env.WASM_TARGET }}/release
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target-repro-2
+          key: wasm-repro-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'src/**/*.rs', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            wasm-repro-${{ runner.os }}-
       - name: Build WASM (second pass)
         run: |
           cargo build --locked --release --target "$WASM_TARGET" --target-dir target-repro-2
@@ -159,16 +166,13 @@ jobs:
   wasm-size:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: 1.85.0
-          targets: ${{ env.WASM_TARGET }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Build WASM
-        run: |
-          cargo build --locked --release --target "$WASM_TARGET"
+          name: complyrail_contracts-wasm
+          path: target/${{ env.WASM_TARGET }}/release
       - name: Check WASM size budget
         run: |
           WASM_PATH="target/${WASM_TARGET}/release/${WASM_NAME}.wasm"
