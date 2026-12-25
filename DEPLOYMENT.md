@@ -13,7 +13,7 @@ Deploy the ComplyRail smart contracts to Stellar testnet or mainnet.
 docker build -t complyrail-build:latest .
 
 # Build contract in Docker
-docker run --rm -v $(pwd):/workspace complyrail-build:latest
+docker run --rm -v "$(pwd)":/workspace complyrail-build:latest
 ```
 
 The image is defined by the `Dockerfile` and has no dependency on repository
@@ -33,7 +33,8 @@ Docker daemon.
 **Or locally:**
 ```bash
 # Install Rust and Stellar CLI
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+sh /tmp/rustup-init.sh
 source $HOME/.cargo/env
 rustup toolchain install 1.85.0
 rustup default 1.85.0
@@ -70,7 +71,7 @@ version, install it with
 docker build -t complyrail-build:latest .
 
 # Docker build
-docker run --rm -v $(pwd):/workspace complyrail-build:latest
+docker run --rm -v "$(pwd)":/workspace complyrail-build:latest
 
 # Or with Rust installed locally
 cargo build --release --target wasm32v1-none
@@ -291,21 +292,13 @@ stellar contract invoke \
 
 ## Mainnet Deployment
 
-Same process as testnet, but:
+Use the deployment script (it enforces the explicit `--mainnet` confirmation, preflight checks, and initialization flow):
 
 ```bash
-export SOROBAN_RPC_URL=https://soroban.stellar.org
-export SOROBAN_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
-
-# Deploy with formal audit approval
-stellar contract deploy \
-  --wasm target/wasm32v1-none/release/complyrail_contracts.wasm \
-  --source mainnet_admin \
-  --network public
+./deploy.sh public mainnet_admin --mainnet
 ```
 
-Mainnet deployments must pass `--mainnet` to the scripts as an explicit
-confirmation; without it the scripts refuse to target `public`.
+The script sets the mainnet RPC/passphrase and refuses to target `public` without `--mainnet`.
 
 ## Rollback and Upgrade
 
@@ -327,7 +320,7 @@ Because the contract cannot be patched in place, the recovery path is a full mig
    # Inspect individual payment IDs to find any that remain pending
    stellar contract invoke \
      --id $OLD_CONTRACT_ID \
-     --source alice \
+     --source mainnet_admin \
      --network public \
      -- get_payment_status \
      --payment_id "<id>"
@@ -337,7 +330,7 @@ Because the contract cannot be patched in place, the recovery path is a full mig
    ```bash
    stellar contract invoke \
      --id $NEW_CONTRACT_ID \
-     --source alice \
+     --source mainnet_admin \
      --network public \
      -- register_vasp \
      --caller "<admin_address>" \
@@ -379,7 +372,6 @@ The old contract remains on-chain and read-only; it cannot be deleted or paused 
 # For automation
 export SOROBAN_RPC_URL="https://soroban-testnet.stellar.org"
 export SOROBAN_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
-export SOROBAN_ACCOUNT_ID="GXXXXXXX..."
 export CONTRACT_ID="CXXXXXXX..."
 
 # Required by interact.sh: identity used to sign invocations (no default)

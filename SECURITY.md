@@ -23,6 +23,28 @@ You will receive an acknowledgement within **48 hours** and a status update with
 
 If the vulnerability is confirmed we will coordinate a fix and disclose it publicly once a patched version is deployed. We credit researchers by name in the release notes unless you request anonymity.
 
+## Main Branch Protection
+
+The `main` branch is the protected release and integration branch. Its GitHub
+branch-protection settings must require:
+
+- At least one approving pull-request review.
+- Review from Code Owners, using [`.github/CODEOWNERS`](.github/CODEOWNERS).
+- Dismissal of stale approvals.
+- All required CI checks to pass with the branch up to date: `build`, `lint`,
+  `lockfile`, `reproducible-build`, `wasm-size`, `docker-build`, `sdk-version`,
+  `event-schema`, `shellcheck`, `smoke-test`, and `smoke`.
+- Enforcement for repository administrators.
+- No force pushes and no branch deletion.
+
+These expectations are checked through the GitHub branch-protection API by the
+scheduled [Branch protection workflow](.github/workflows/branch-protection.yml),
+which runs daily and can also be started manually. The implementation is in
+[`scripts/verify-branch-protection.sh`](scripts/verify-branch-protection.sh);
+the workflow has read-only `administration` and `contents` permissions. A
+failed check means the repository settings must be reviewed before relying on
+the Code Owners guarantees described in the README.
+
 ## Scope
 
 In scope:
