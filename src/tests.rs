@@ -4,6 +4,7 @@ use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _, Logs as _},
     Address, BytesN, Env, String,
 };
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const DAY: u64 = 86_400;
 const START: u64 = 1_000;
@@ -281,6 +282,12 @@ fn test_admin_release() {
     let payment = client.get_payment(&p.payment_id).unwrap();
     assert_eq!(payment.status, PaymentStatus::Released);
     assert!(payment.resolved_at.is_some());
+    assert_eq!(
+        payment.resolution_reason,
+        Some(String::from_str(&env, reason)),
+        "release must store the supplied reason"
+    );
+    assert_eq!(payment.amount, THRESHOLD * 2, "release must preserve the original amount");
 }
 
 #[test]
@@ -297,6 +304,12 @@ fn test_reject_payment() {
     let payment = client.get_payment(&p.payment_id).unwrap();
     assert_eq!(payment.status, PaymentStatus::Rejected);
     assert!(payment.resolved_at.is_some());
+    assert_eq!(
+        payment.resolution_reason,
+        Some(String::from_str(&env, reason)),
+        "reject must store the supplied reason"
+    );
+    assert_eq!(payment.amount, THRESHOLD * 2, "reject must preserve the original amount");
 }
 
 // ---------------------------------------------------------------------------
@@ -778,6 +791,39 @@ fn test_all_zero_public_key_rejected() {
             &None,
         )
     });
+}
+
+#[test]
+fn test_duplicate_public_key_rejected() {
+    let (env, client, admin) = setup();
+    let vasp_a = Address::generate(&env);
+    let vasp_b = Address::generate(&env);
+    let shared_key = BytesN::from_array(&env, &[42u8; 32]);
+
+    // Register the first VASP with the key — must succeed.
+    client.register_vasp(
+        &admin,
+        &vasp_a,
+        &String::from_str(&env, "VASP A"),
+        &String::from_str(&env, "US"),
+        &shared_key,
+        &None,
+    );
+
+    // Attempt to register a second VASP with the same key — must be rejected.
+    let result = client.try_register_vasp(
+        &admin,
+        &vasp_b,
+        &String::from_str(&env, "VASP B"),
+        &String::from_str(&env, "US"),
+        &shared_key,
+        &None,
+    );
+    assert!(result.is_err(), "registering a second VASP with an already-used public key must fail");
+
+    // vasp_b must not have been registered.
+    let registered = client.list_vasps();
+    assert!(!registered.iter().any(|a| a == vasp_b), "vasp_b must not appear in the registry");
 }
 
 #[test]

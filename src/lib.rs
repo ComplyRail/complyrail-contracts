@@ -317,6 +317,15 @@ impl ComplyRailContract {
             "public key must not be all zeros"
         );
 
+        // A public key already in use by another VASP must be refused, so
+        // encrypted IVMS101 payloads addressed by key cannot reach the wrong
+        // recipient (#261).
+        let pk_index_key = (symbol_short!("pk_idx"), public_key.clone());
+        assert!(
+            !env.storage().instance().has(&pk_index_key),
+            "public key already registered by another vasp"
+        );
+
         Self::validate_jurisdiction(&env, &jurisdiction, false);
 
         // Re-registering an existing VASP would overwrite its status and expiry (#3).
@@ -362,6 +371,10 @@ impl ComplyRailContract {
         env.storage()
             .persistent()
             .extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+
+        // Record the public key → VASP address mapping so duplicate-key
+        // registrations can be detected on future calls (#261).
+        env.storage().instance().set(&pk_index_key, &vasp);
 
         // Keep an enumerable index of registered VASPs (#41).
         // No duplicate scan here: the `has` assert above already guarantees `vasp`
