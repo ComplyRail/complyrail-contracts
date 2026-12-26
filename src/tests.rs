@@ -1,4 +1,4 @@
-use crate::types::{PaymentStatus, VaspStatus, ProposalKind};
+use crate::types::{PaymentStatus, ProposalKind, VaspStatus};
 use crate::{ComplyRailContract, ComplyRailContractClient};
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _, Logs as _},
@@ -23,6 +23,47 @@ fn setup<'a>() -> (Env, ComplyRailContractClient<'a>, Address) {
     (env, client, admin)
 }
 
+fn assert_panic_message<T>(expected: &str, action: impl FnOnce() -> T) {
+    let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)) {
+        Err(payload) => payload,
+        Ok(_) => panic!("expected the contract call to panic"),
+    };
+    let message = payload
+        .downcast_ref::<std::string::String>()
+        .map(std::string::String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .expect("panic payload must be a string");
+    assert!(
+        message.contains(expected),
+        "expected panic containing {expected:?}, got {message:?}"
+    );
+}
+
+fn assert_invocation_aborted<T, E>(
+    result: Result<
+        Result<T, soroban_sdk::ConversionError>,
+        Result<E, soroban_sdk::InvokeError>,
+    >,
+) {
+    assert!(
+        matches!(result, Err(Err(soroban_sdk::InvokeError::Abort))),
+        "expected invocation to abort"
+    );
+}
+
+fn assert_comply_error<T>(
+    result: Result<
+        Result<T, soroban_sdk::ConversionError>,
+        Result<ComplyError, soroban_sdk::InvokeError>,
+    >,
+    expected: ComplyError,
+) {
+    match result {
+        Err(Ok(error)) => assert_eq!(error, expected),
+        _ => panic!("expected contract error {expected:?}"),
+    }
+}
+
 fn register(
     env: &Env,
     client: &ComplyRailContractClient,
@@ -30,11 +71,22 @@ fn register(
     vasp: &Address,
     expiry_days: Option<u64>,
 ) {
+    register_with_jurisdiction(env, client, admin, vasp, "US", expiry_days);
+}
+
+fn register_with_jurisdiction(
+    env: &Env,
+    client: &ComplyRailContractClient,
+    admin: &Address,
+    vasp: &Address,
+    jurisdiction: &str,
+    expiry_days: Option<u64>,
+) {
     client.register_vasp(
         admin,
         vasp,
         &String::from_str(env, "Test VASP"),
-        &String::from_str(env, "US"),
+        &String::from_str(env, jurisdiction),
         &BytesN::from_array(env, &[1u8; 32]),
         &expiry_days,
     );
@@ -47,7 +99,11 @@ struct PendingPayment {
 }
 
 /// Registers two VASPs, sets a threshold and submits a payment above it.
-fn pending_payment(env: &Env, client: &ComplyRailContractClient, admin: &Address) -> PendingPayment {
+fn pending_payment(
+    env: &Env,
+    client: &ComplyRailContractClient,
+    admin: &Address,
+) -> PendingPayment {
     let from_vasp = Address::generate(env);
     let to_vasp = Address::generate(env);
     let beneficiary = Address::generate(env);
@@ -57,10 +113,18 @@ fn pending_payment(env: &Env, client: &ComplyRailContractClient, admin: &Address
     register(env, client, admin, &to_vasp, None);
     client.set_threshold(admin, &asset, &String::from_str(env, "US"), &THRESHOLD);
 
-    let payment_id = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
-    assert_eq!(client.get_payment(&payment_id).unwrap().status, PaymentStatus::Pending);
+    let payment_id =
+        client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
+    assert_eq!(
+        client.get_payment(&payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
 
-    PendingPayment { from_vasp, to_vasp, payment_id }
+    PendingPayment {
+        from_vasp,
+        to_vasp,
+        payment_id,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +151,23 @@ fn test_register_vasp() {
     assert_eq!(entry.address, vasp);
     assert_eq!(entry.status, VaspStatus::Active);
     assert_eq!(entry.expires_at, None);
+}
+
+#[test]
+fn test_vasp_read_refreshes_ttl_past_original_window() {
+    let (env, client, admin) = setup();
+    let vasp = Address::generate(&env);
+    register(&env, &client, &admin, &vasp, Some(365));
+
+    // Move past the registration's original persistent TTL without changing
+    // the record. A read just before that boundary must refresh its TTL.
+    env.ledger().set_sequence_number(crate::LEDGER_TTL_THRESHOLD / 2);
+    assert_eq!(client.get_vasp(&vasp).address, vasp);
+
+    // This is beyond the original read position and the TTL threshold, but
+    // the read above kept the registration available without a write.
+    env.ledger().set_sequence_number(crate::LEDGER_TTL_THRESHOLD + 1);
+    assert_eq!(client.get_vasp(&vasp).address, vasp);
 }
 
 #[test]
@@ -121,6 +202,46 @@ fn test_below_threshold_auto_release() {
 }
 
 #[test]
+fn test_payment_uses_beneficiary_vasp_jurisdiction_threshold() {
+    let (env, client, admin) = setup();
+    let from_vasp = Address::generate(&env);
+    let to_vasp = Address::generate(&env);
+    let beneficiary = Address::generate(&env);
+    let asset = Address::generate(&env);
+    let originator_jurisdiction = String::from_str(&env, "US");
+    let beneficiary_jurisdiction = String::from_str(&env, "GB");
+
+    register_with_jurisdiction(&env, &client, &admin, &from_vasp, "US", None);
+    register_with_jurisdiction(&env, &client, &admin, &to_vasp, "GB", None);
+    client.set_threshold(
+        &admin,
+        &asset,
+        &originator_jurisdiction,
+        &(THRESHOLD / 2),
+    );
+    client.set_threshold(
+        &admin,
+        &asset,
+        &beneficiary_jurisdiction,
+        &(THRESHOLD * 2),
+    );
+
+    let payment_id = client.submit_payment(
+        &from_vasp,
+        &to_vasp,
+        &beneficiary,
+        &asset,
+        &THRESHOLD,
+    );
+
+    assert_eq!(
+        client.get_payment(&payment_id).unwrap().status,
+        PaymentStatus::Released,
+        "the beneficiary's threshold auto-releases this amount; the originator's would leave it pending"
+    );
+}
+
+#[test]
 fn test_above_threshold_pending() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
@@ -151,7 +272,11 @@ fn test_admin_release() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "Manual override"));
+    client.release_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "Manual override"),
+    );
 
     let payment = client.get_payment(&p.payment_id).unwrap();
     assert_eq!(payment.status, PaymentStatus::Released);
@@ -163,7 +288,11 @@ fn test_reject_payment() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "Compliance check failed"));
+    client.reject_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "Compliance check failed"),
+    );
 
     let payment = client.get_payment(&p.payment_id).unwrap();
     assert_eq!(payment.status, PaymentStatus::Rejected);
@@ -213,7 +342,11 @@ fn test_get_payment_status_released_by_admin() {
 
     let released_at = START + DAY;
     env.ledger().set_timestamp(released_at);
-    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "Manual override"));
+    client.release_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "Manual override"),
+    );
 
     assert_eq!(
         client.get_payment_status(&p.payment_id),
@@ -228,7 +361,11 @@ fn test_get_payment_status_rejected_by_admin() {
 
     let resolved_at = START + DAY;
     env.ledger().set_timestamp(resolved_at);
-    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "Compliance check failed"));
+    client.reject_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "Compliance check failed"),
+    );
 
     assert_eq!(
         client.get_payment_status(&p.payment_id),
@@ -257,15 +394,16 @@ fn test_reregister_active_vasp_fails() {
     let before = client.get_vasp(&vasp);
 
     env.ledger().set_timestamp(START + DAY);
-    let result = client.try_register_vasp(
-        &admin,
-        &vasp,
-        &String::from_str(&env, "Renamed VASP"),
-        &String::from_str(&env, "GB"),
-        &BytesN::from_array(&env, &[7u8; 32]),
-        &None,
-    );
-    assert!(result.is_err());
+    assert_panic_message("vasp already registered", || {
+        client.register_vasp(
+            &admin,
+            &vasp,
+            &String::from_str(&env, "Renamed VASP"),
+            &String::from_str(&env, "GB"),
+            &BytesN::from_array(&env, &[7u8; 32]),
+            &None,
+        )
+    });
 
     let after = client.get_vasp(&vasp);
     assert_eq!(after.name, before.name);
@@ -284,21 +422,16 @@ fn test_reregister_revoked_vasp_fails_and_status_survives() {
     client.update_vasp_status(&admin, &vasp, &VaspStatus::Revoked);
     let before = client.get_vasp(&vasp);
 
-    let result = client.try_register_vasp(
-        &admin,
-        &vasp,
-        &String::from_str(&env, "Test VASP"),
-        &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[7u8; 32]),
-        &None,
-    );
-    assert!(result.is_err());
-    // The host records the native panic even though try_register_vasp returns an error.
-    assert!(env
-        .logs()
-        .all()
-        .iter()
-        .any(|log| log.contains("caught panic 'vasp already registered'")));
+    assert_panic_message("vasp already registered", || {
+        client.register_vasp(
+            &admin,
+            &vasp,
+            &String::from_str(&env, "Test VASP"),
+            &String::from_str(&env, "US"),
+            &BytesN::from_array(&env, &[1u8; 32]),
+            &None,
+        )
+    });
 
     let after = client.get_vasp(&vasp);
     assert_eq!(after.status, VaspStatus::Revoked);
@@ -314,21 +447,16 @@ fn test_reregister_suspended_vasp_fails_and_status_survives() {
     register(&env, &client, &admin, &vasp, None);
     client.update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
 
-    let result = client.try_register_vasp(
-        &admin,
-        &vasp,
-        &String::from_str(&env, "Test VASP"),
-        &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[7u8; 32]),
-        &None,
-    );
-    assert!(result.is_err());
-    // The host records the native panic even though try_register_vasp returns an error.
-    assert!(env
-        .logs()
-        .all()
-        .iter()
-        .any(|log| log.contains("caught panic 'vasp already registered'")));
+    assert_panic_message("vasp already registered", || {
+        client.register_vasp(
+            &admin,
+            &vasp,
+            &String::from_str(&env, "Test VASP"),
+            &String::from_str(&env, "US"),
+            &BytesN::from_array(&env, &[1u8; 32]),
+            &None,
+        )
+    });
     assert_eq!(client.get_vasp(&vasp).status, VaspStatus::Suspended);
 }
 
@@ -345,7 +473,9 @@ fn test_renew_by_outsider_fails() {
     register(&env, &client, &admin, &vasp, Some(30));
     let before = client.get_vasp(&vasp).expires_at;
 
-    assert!(client.try_renew_vasp_registration(&outsider, &vasp, &365).is_err());
+    assert!(client
+        .try_renew_vasp_registration(&outsider, &vasp, &365)
+        .is_err());
     assert_eq!(client.get_vasp(&vasp).expires_at, before);
 }
 
@@ -359,7 +489,9 @@ fn test_renew_by_other_registered_vasp_fails() {
     register(&env, &client, &admin, &other_vasp, Some(30));
     let before = client.get_vasp(&vasp).expires_at;
 
-    assert!(client.try_renew_vasp_registration(&other_vasp, &vasp, &365).is_err());
+    assert!(client
+        .try_renew_vasp_registration(&other_vasp, &vasp, &365)
+        .is_err());
     assert_eq!(client.get_vasp(&vasp).expires_at, before);
 }
 
@@ -444,7 +576,7 @@ fn test_renew_event_contains_old_and_new_expiry() {
     let expected_topic = soroban_sdk::Symbol::new(&env, "vasp_renew");
     let got_topic: soroban_sdk::Symbol =
         soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
-        .expect("topic must be a Symbol");
+            .expect("topic must be a Symbol");
     assert_eq!(got_topic, expected_topic);
 
     // Decode the data tuple: (Address, Address, Option<u64>, Option<u64>).
@@ -468,7 +600,11 @@ fn assert_release_refused(caller_of: impl Fn(&Env, &PendingPayment) -> Address) 
     let p = pending_payment(&env, &client, &admin);
     let caller = caller_of(&env, &p);
 
-    let result = client.try_release_payment(&caller, &p.payment_id, &String::from_str(&env, "not allowed"));
+    let result = client.try_release_payment(
+        &caller,
+        &p.payment_id,
+        &String::from_str(&env, "not allowed"),
+    );
     assert!(result.is_err());
 
     let payment = client.get_payment(&p.payment_id).unwrap();
@@ -493,7 +629,11 @@ fn test_release_by_third_party_vasp_fails() {
     let third_party = Address::generate(&env);
     register(&env, &client, &admin, &third_party, None);
 
-    let result = client.try_release_payment(&third_party, &p.payment_id, &String::from_str(&env, "not allowed"));
+    let result = client.try_release_payment(
+        &third_party,
+        &p.payment_id,
+        &String::from_str(&env, "not allowed"),
+    );
     assert!(result.is_err());
 
     let payment = client.get_payment(&p.payment_id).unwrap();
@@ -509,7 +649,10 @@ fn test_release_by_outsider_fails() {
 #[test]
 fn test_version() {
     let (env, _client, _admin) = setup();
-    assert_eq!(ComplyRailContract::version(env.clone()), String::from_str(&env, crate::VERSION));
+    assert_eq!(
+        ComplyRailContract::version(env.clone()),
+        String::from_str(&env, crate::VERSION)
+    );
 }
 
 #[test]
@@ -522,15 +665,15 @@ fn test_self_payment_rejected() {
     register(&env, &client, &admin, &vasp, None);
     client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
 
-    let result = client.try_submit_payment(&vasp, &vasp, &beneficiary, &asset, &(THRESHOLD / 2));
-    assert!(result.is_err());
+    assert_panic_message("from_vasp and to_vasp must differ", || {
+        client.submit_payment(&vasp, &vasp, &beneficiary, &asset, &(THRESHOLD / 2))
+    });
 }
 
 #[test]
 fn test_initialize_twice_fails() {
     let (_env, client, admin) = setup();
-    let result = client.try_initialize(&admin);
-    assert!(result.is_err());
+    assert_panic_message("already initialized", || client.initialize(&admin));
 }
 
 #[test]
@@ -541,32 +684,31 @@ fn test_status_transition_matrix() {
 
     // Active -> Suspended is allowed, Suspended -> Suspended is a no-op and is refused.
     client.update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
-    assert!(client.try_update_vasp_status(&admin, &vasp, &VaspStatus::Suspended).is_err());
+    assert!(client
+        .try_update_vasp_status(&admin, &vasp, &VaspStatus::Suspended)
+        .is_err());
 
     // Revoked is terminal.
     client.update_vasp_status(&admin, &vasp, &VaspStatus::Revoked);
-    assert!(client.try_update_vasp_status(&admin, &vasp, &VaspStatus::Active).is_err());
+    assert!(client
+        .try_update_vasp_status(&admin, &vasp, &VaspStatus::Active)
+        .is_err());
 }
 
 #[test]
 fn test_admin_cannot_be_registered_as_vasp() {
     let (env, client, admin) = setup();
     let name = String::from_str(&env, "Admin VASP");
-    let result = client.try_register_vasp(
-        &admin,
-        &admin,
-        &name,
-        &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[7u8; 32]),
-        &None,
-    );
-    assert!(result.is_err());
-    // The host records the native panic even though try_register_vasp returns an error.
-    assert!(env
-        .logs()
-        .all()
-        .iter()
-        .any(|log| log.contains("caught panic 'an admin cannot be registered as a vasp'")));
+    assert_panic_message("an admin cannot be registered as a vasp", || {
+        client.register_vasp(
+            &admin,
+            &admin,
+            &name,
+            &String::from_str(&env, "US"),
+            &BytesN::from_array(&env, &[1u8; 32]),
+            &None,
+        )
+    });
 }
 
 #[test]
@@ -578,8 +720,9 @@ fn test_admin_cannot_be_payment_party() {
     register(&env, &client, &admin, &vasp, None);
     client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
 
-    let result = client.try_submit_payment(&admin, &vasp, &beneficiary, &asset, &(THRESHOLD / 2));
-    assert!(result.is_err());
+    assert_panic_message("an admin cannot be a payment party", || {
+        client.submit_payment(&admin, &vasp, &beneficiary, &asset, &(THRESHOLD / 2))
+    });
 }
 
 #[test]
@@ -592,8 +735,12 @@ fn test_zero_and_negative_amounts_rejected() {
     register(&env, &client, &admin, &from, None);
     register(&env, &client, &admin, &to, None);
 
-    assert!(client.try_submit_payment(&from, &to, &beneficiary, &asset, &0).is_err());
-    assert!(client.try_submit_payment(&from, &to, &beneficiary, &asset, &-1).is_err());
+    assert!(client
+        .try_submit_payment(&from, &to, &beneficiary, &asset, &0)
+        .is_err());
+    assert!(client
+        .try_submit_payment(&from, &to, &beneficiary, &asset, &-1)
+        .is_err());
 }
 
 #[test]
@@ -610,7 +757,10 @@ fn test_amount_one_is_accepted() {
     // only an explicitly configured threshold that the amount is below can
     // auto-release a payment (#227).
     let payment_id = client.submit_payment(&from, &to, &beneficiary, &asset, &1);
-    assert_eq!(client.get_payment(&payment_id).unwrap().status, PaymentStatus::Pending);
+    assert_eq!(
+        client.get_payment(&payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
     assert_eq!(client.get_payment(&payment_id).unwrap().amount, 1);
 }
 
@@ -618,15 +768,16 @@ fn test_amount_one_is_accepted() {
 fn test_all_zero_public_key_rejected() {
     let (env, client, admin) = setup();
     let vasp = Address::generate(&env);
-    let result = client.try_register_vasp(
-        &admin,
-        &vasp,
-        &String::from_str(&env, "Zero key VASP"),
-        &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[0u8; 32]),
-        &None,
-    );
-    assert!(result.is_err());
+    assert_panic_message("public key must not be all zeros", || {
+        client.register_vasp(
+            &admin,
+            &vasp,
+            &String::from_str(&env, "Zero key VASP"),
+            &String::from_str(&env, "US"),
+            &BytesN::from_array(&env, &[0u8; 32]),
+            &None,
+        )
+    });
 }
 
 #[test]
@@ -642,12 +793,16 @@ fn test_rejected_and_released_payments_cannot_be_released() {
     // Below threshold: released on submission, so it cannot be released again.
     client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
     let released = client.submit_payment(&from, &to, &beneficiary, &asset, &5);
-    assert!(client.try_release_payment(&admin, &released, &String::from_str(&env, "again")).is_err());
+    assert!(client
+        .try_release_payment(&admin, &released, &String::from_str(&env, "again"))
+        .is_err());
 
     // Rejected payments cannot be released.
     let pending = client.submit_payment(&from, &to, &beneficiary, &asset, &(THRESHOLD * 2));
     client.reject_payment(&admin, &pending, &String::from_str(&env, "not allowed"));
-    assert!(client.try_release_payment(&admin, &pending, &String::from_str(&env, "override")).is_err());
+    assert!(client
+        .try_release_payment(&admin, &pending, &String::from_str(&env, "override"))
+        .is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -673,7 +828,7 @@ fn test_set_registry_frozen_single_admin_executes_immediately() {
 }
 
 #[test]
-fn test_set_approval_threshold_single_admin_executes_immediately() {
+fn test_set_approval_threshold_with_two_admins_and_threshold_one_executes_immediately() {
     let (env, client, admin) = setup();
     // Add a second admin first so threshold-2 is reachable.
     add_second_admin(&env, &client, &admin);
@@ -692,12 +847,21 @@ fn test_freeze_requires_second_approval_when_threshold_is_2() {
 
     // Proposing a freeze should NOT take effect immediately.
     let proposal_id = client.set_registry_frozen(&admin, &true);
-    assert!(!client.is_registry_frozen(), "registry must not be frozen after a single approval");
+    assert!(
+        !client.is_registry_frozen(),
+        "registry must not be frozen after a single approval"
+    );
 
     // Second admin approves — now the action executes.
     let executed = client.approve_action(&admin2, &proposal_id);
-    assert!(executed, "approve_action should return true when threshold is reached");
-    assert!(client.is_registry_frozen(), "registry must be frozen after the second approval");
+    assert!(
+        executed,
+        "approve_action should return true when threshold is reached"
+    );
+    assert!(
+        client.is_registry_frozen(),
+        "registry must be frozen after the second approval"
+    );
 }
 
 #[test]
@@ -714,11 +878,17 @@ fn test_unfreeze_requires_second_approval_when_threshold_is_2() {
 
     // Propose an unfreeze — should not execute yet.
     let proposal_id = client.set_registry_frozen(&admin, &false);
-    assert!(client.is_registry_frozen(), "registry must still be frozen after one approval");
+    assert!(
+        client.is_registry_frozen(),
+        "registry must still be frozen after one approval"
+    );
 
     // Second admin approves.
     client.approve_action(&admin2, &proposal_id);
-    assert!(!client.is_registry_frozen(), "registry must be unfrozen after the second approval");
+    assert!(
+        !client.is_registry_frozen(),
+        "registry must be unfrozen after the second approval"
+    );
 }
 
 #[test]
@@ -731,11 +901,19 @@ fn test_change_threshold_via_proposal_when_threshold_is_2() {
 
     // Propose changing it back to 1 — requires 2 approvals.
     let proposal_id = client.set_approval_threshold(&admin, &1);
-    assert_eq!(client.get_approval_threshold(), 2, "threshold must still be 2 after one approval");
+    assert_eq!(
+        client.get_approval_threshold(),
+        2,
+        "threshold must still be 2 after one approval"
+    );
 
     // Second admin approves.
     client.approve_action(&admin2, &proposal_id);
-    assert_eq!(client.get_approval_threshold(), 1, "threshold must be 1 after both admins approve");
+    assert_eq!(
+        client.get_approval_threshold(),
+        1,
+        "threshold must be 1 after both admins approve"
+    );
 }
 
 #[test]
@@ -754,7 +932,10 @@ fn test_approve_returns_false_when_below_threshold() {
 
     // Second approval — still below threshold.
     let executed = client.approve_action(&admin2, &proposal_id);
-    assert!(!executed, "approve_action should return false when threshold is not yet reached");
+    assert!(
+        !executed,
+        "approve_action should return false when threshold is not yet reached"
+    );
     assert!(!client.is_registry_frozen());
 
     // Third approval — threshold reached.
@@ -774,7 +955,10 @@ fn test_double_vote_is_rejected() {
 
     // The proposer (admin) has already voted; voting again must fail.
     let result = client.try_approve_action(&admin, &proposal_id);
-    assert!(result.is_err(), "double-voting on a proposal must be rejected");
+    assert!(
+        result.is_err(),
+        "double-voting on a proposal must be rejected"
+    );
     assert!(!client.is_registry_frozen());
 }
 
@@ -795,7 +979,10 @@ fn test_approve_on_already_executed_proposal_is_rejected() {
     let admin3 = Address::generate(&env);
     client.add_admin(&admin, &admin3);
     let result = client.try_approve_action(&admin3, &proposal_id);
-    assert!(result.is_err(), "approving an already-executed proposal must fail");
+    assert!(
+        result.is_err(),
+        "approving an already-executed proposal must fail"
+    );
 }
 
 #[test]
@@ -809,7 +996,10 @@ fn test_non_admin_cannot_approve_proposal() {
     // A random non-admin tries to push the proposal over the threshold.
     let outsider = Address::generate(&env);
     let result = client.try_approve_action(&outsider, &proposal_id);
-    assert!(result.is_err(), "non-admin must not be able to approve a proposal");
+    assert!(
+        result.is_err(),
+        "non-admin must not be able to approve a proposal"
+    );
     assert!(!client.is_registry_frozen());
 }
 
@@ -817,7 +1007,10 @@ fn test_non_admin_cannot_approve_proposal() {
 fn test_approve_on_unknown_proposal_returns_error() {
     let (_env, client, admin) = setup();
     let result = client.try_approve_action(&admin, &9999u32);
-    assert!(result.is_err(), "approving a non-existent proposal must return an error");
+    assert!(
+        result.is_err(),
+        "approving a non-existent proposal must return an error"
+    );
 }
 
 #[test]
@@ -843,7 +1036,9 @@ fn test_get_proposal_returns_state() {
     client.set_approval_threshold(&admin, &2);
     let proposal_id = client.set_registry_frozen(&admin, &true);
 
-    let proposal = client.get_proposal(&proposal_id).expect("proposal must exist");
+    let proposal = client
+        .get_proposal(&proposal_id)
+        .expect("proposal must exist");
     assert_eq!(proposal.kind, ProposalKind::FreezeRegistry);
     assert_eq!(proposal.approvals.len(), 1);
     assert!(!proposal.executed);
@@ -868,7 +1063,8 @@ fn test_reclaim_sets_reclaimed_not_rejected() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    env.ledger()
+        .set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
     client.reclaim_payment(&p.from_vasp, &p.payment_id);
 
     let payment = client.get_payment(&p.payment_id).unwrap();
@@ -882,13 +1078,15 @@ fn test_reject_after_reclaim_fails() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    env.ledger()
+        .set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
     client.reclaim_payment(&p.from_vasp, &p.payment_id);
 
     // Before #166, a reclaimed payment was stored as Rejected, which already
     // blocked a second reject via "payment already rejected". Reclaimed is now
     // a distinct status, so this must be blocked explicitly.
-    let result = client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, "too late"));
+    let result =
+        client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, "too late"));
     assert!(result.is_err());
 }
 
@@ -901,7 +1099,11 @@ fn test_pruning_removes_ids_from_sender_and_receiver_indexes() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "compliance failed"));
+    client.reject_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "compliance failed"),
+    );
 
     let mut ids = soroban_sdk::Vec::new(&env);
     ids.push_back(p.payment_id.clone());
@@ -926,8 +1128,16 @@ fn test_pruning_leaves_unrelated_ids_in_place() {
     let p1 = pending_payment(&env, &client, &admin);
     let p2 = pending_payment(&env, &client, &admin);
 
-    client.reject_payment(&admin, &p1.payment_id, &String::from_str(&env, "compliance failed"));
-    client.reject_payment(&admin, &p2.payment_id, &String::from_str(&env, "compliance failed"));
+    client.reject_payment(
+        &admin,
+        &p1.payment_id,
+        &String::from_str(&env, "compliance failed"),
+    );
+    client.reject_payment(
+        &admin,
+        &p2.payment_id,
+        &String::from_str(&env, "compliance failed"),
+    );
 
     let mut ids = soroban_sdk::Vec::new(&env);
     ids.push_back(p1.payment_id.clone());
@@ -943,7 +1153,11 @@ fn test_pruning_leaves_unrelated_ids_in_place() {
 fn test_pruning_emits_pay_prn_event_with_admin_and_pruned_ids() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
-    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "compliance failed"));
+    client.reject_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "compliance failed"),
+    );
 
     let mut ids = soroban_sdk::Vec::new(&env);
     ids.push_back(p.payment_id.clone());
@@ -956,7 +1170,7 @@ fn test_pruning_emits_pay_prn_event_with_admin_and_pruned_ids() {
     let expected_topic = soroban_sdk::Symbol::new(&env, "pay_prn");
     let got_topic: soroban_sdk::Symbol =
         soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
-        .expect("topic must be a Symbol");
+            .expect("topic must be a Symbol");
     assert_eq!(got_topic, expected_topic);
 
     let (evt_admin, evt_ids): (Address, soroban_sdk::Vec<BytesN<32>>) =
@@ -1006,8 +1220,12 @@ fn test_update_vasp_status_scales_with_own_payments_not_total() {
     register(&env, &client, &admin, &target_vasp, None);
     let counterparty = Address::generate(&env);
     register(&env, &client, &admin, &counterparty, None);
-    let own_payment_id = client.submit_payment(&target_vasp, &counterparty, &beneficiary, &asset, &1);
-    assert_eq!(client.get_payment(&own_payment_id).unwrap().status, PaymentStatus::Pending);
+    let own_payment_id =
+        client.submit_payment(&target_vasp, &counterparty, &beneficiary, &asset, &1);
+    assert_eq!(
+        client.get_payment(&own_payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
 
     // 300 payments among a separate pool of VASPs that never touch target_vasp,
     // to prove the fix's cost does not scale with the global payment count.
@@ -1029,12 +1247,18 @@ fn test_update_vasp_status_scales_with_own_payments_not_total() {
     client.update_vasp_status(&admin, &target_vasp, &VaspStatus::Suspended);
 
     // Its own pending payment was held...
-    assert_eq!(client.get_payment(&own_payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&own_payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 
     // ...and none of the 300 unrelated payments were touched.
     for v in others.iter() {
         for id in client.get_payments_by_vasp(v, &true).iter() {
-            assert_eq!(client.get_payment(&id).unwrap().status, PaymentStatus::Pending);
+            assert_eq!(
+                client.get_payment(&id).unwrap().status,
+                PaymentStatus::Pending
+            );
         }
     }
 }
@@ -1056,7 +1280,10 @@ fn test_prune_only_admin_can_call() {
     ids.push_back(p.payment_id.clone());
 
     let result = client.try_prune_resolved_payments(&outsider, &ids);
-    assert!(result.is_err(), "non-admin must not be able to call prune_resolved_payments");
+    assert!(
+        result.is_err(),
+        "non-admin must not be able to call prune_resolved_payments"
+    );
 
     // Payment must still be there.
     assert!(client.get_payment(&p.payment_id).is_some());
@@ -1245,7 +1472,8 @@ fn test_prune_then_suspend_does_not_panic() {
 
     // Resolve and prune the payment.
     client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "done"));
-    let pruned = client.prune_resolved_payments(&admin, &soroban_sdk::vec![&env, p.payment_id.clone()]);
+    let pruned =
+        client.prune_resolved_payments(&admin, &soroban_sdk::vec![&env, p.payment_id.clone()]);
     assert_eq!(pruned, 1);
     assert!(client.get_payment(&p.payment_id).is_none());
 
@@ -1280,15 +1508,29 @@ fn test_reactivation_restores_held_payment_within_window() {
     let p = pending_payment(&env, &client, &admin);
 
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Active);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
 
     // Now attestable again.
     let message_hash = BytesN::from_array(&env, &[2u8; 32]);
-    client.submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &String::from_str(&env, "1.0"));
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+    client.submit_attestation(
+        &p.to_vasp,
+        &p.payment_id,
+        &message_hash,
+        &String::from_str(&env, "1.0"),
+    );
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Released
+    );
 }
 
 #[test]
@@ -1297,14 +1539,20 @@ fn test_reactivation_after_deadline_leaves_payment_held() {
     let p = pending_payment(&env, &client, &admin);
 
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 
     // Move past the attestation deadline before reactivating.
     env.ledger().set_timestamp(START + 8 * DAY);
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Active);
 
     // Still Held: the window has already closed, so it was not restored to Pending.
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 }
 
 #[test]
@@ -1313,15 +1561,23 @@ fn test_reclaim_held_payment_after_deadline() {
     let p = pending_payment(&env, &client, &admin);
 
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 
     // Too early: deadline has not passed yet.
-    assert!(client.try_reclaim_payment(&p.from_vasp, &p.payment_id).is_err());
+    assert!(client
+        .try_reclaim_payment(&p.from_vasp, &p.payment_id)
+        .is_err());
 
     env.ledger().set_timestamp(START + 8 * DAY);
     client.reclaim_payment(&p.from_vasp, &p.payment_id);
     // Reclaim is its own terminal status (#166), not Rejected.
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Reclaimed);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Reclaimed
+    );
 }
 
 #[test]
@@ -1329,20 +1585,40 @@ fn test_admin_cannot_release_held_payment_while_originator_suspended_but_can_rej
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 
     // #168: release_payment also checks the originating VASP, so a Held payment
     // whose sender is suspended cannot be released.
-    let released = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, "manual release while held"));
+    let released = client.try_release_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "manual release while held"),
+    );
     assert!(released.is_err());
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 
     // Separate payment to exercise reject on Held.
     let p2 = pending_payment(&env, &client, &admin);
     client.update_vasp_status(&admin, &p2.from_vasp, &VaspStatus::Suspended);
-    assert_eq!(client.get_payment(&p2.payment_id).unwrap().status, PaymentStatus::Held);
-    client.reject_payment(&admin, &p2.payment_id, &String::from_str(&env, "manual reject while held"));
-    assert_eq!(client.get_payment(&p2.payment_id).unwrap().status, PaymentStatus::Rejected);
+    assert_eq!(
+        client.get_payment(&p2.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
+    client.reject_payment(
+        &admin,
+        &p2.payment_id,
+        &String::from_str(&env, "manual reject while held"),
+    );
+    assert_eq!(
+        client.get_payment(&p2.payment_id).unwrap().status,
+        PaymentStatus::Rejected
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1356,7 +1632,8 @@ fn test_release_fails_when_originator_suspended() {
 
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
 
-    let result = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, "approved"));
+    let result =
+        client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, "approved"));
     assert!(result.is_err());
 
     let payment = client.get_payment(&p.payment_id).unwrap();
@@ -1383,12 +1660,16 @@ fn test_reclaim_sets_resolution_reason() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    env.ledger()
+        .set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
     client.reclaim_payment(&p.from_vasp, &p.payment_id);
 
     let payment = client.get_payment(&p.payment_id).unwrap();
     assert_eq!(payment.status, PaymentStatus::Reclaimed);
-    assert_eq!(payment.resolution_reason, Some(String::from_str(&env, "deadline passed")));
+    assert_eq!(
+        payment.resolution_reason,
+        Some(String::from_str(&env, "deadline passed"))
+    );
 }
 
 #[test]
@@ -1397,15 +1678,17 @@ fn test_reclaim_event_contains_sender_and_amount() {
     let p = pending_payment(&env, &client, &admin);
     let amount = client.get_payment(&p.payment_id).unwrap().amount;
 
-    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
+    env.ledger()
+        .set_timestamp(START + crate::PAYMENT_WINDOW_SECS + 1);
     client.reclaim_payment(&p.from_vasp, &p.payment_id);
 
     let all_events = env.events().all();
     let (_, topics, data) = all_events.last().unwrap();
 
     let expected_topic = soroban_sdk::Symbol::new(&env, "pay_rec");
-    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
-        .expect("topic must be a Symbol");
+    let got_topic: soroban_sdk::Symbol =
+        soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+            .expect("topic must be a Symbol");
     assert_eq!(got_topic, expected_topic);
 
     let (evt_id, evt_sender, evt_amount): (BytesN<32>, Address, i128) =
@@ -1433,8 +1716,9 @@ fn test_attestation_event_contains_hash_and_version() {
     let (_, topics, data) = all_events.last().unwrap();
 
     let expected_topic = soroban_sdk::Symbol::new(&env, "att_sub");
-    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
-        .expect("topic must be a Symbol");
+    let got_topic: soroban_sdk::Symbol =
+        soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+            .expect("topic must be a Symbol");
     assert_eq!(got_topic, expected_topic);
 
     let (evt_id, evt_caller, evt_hash, evt_version): (BytesN<32>, Address, BytesN<32>, String) =
@@ -1475,8 +1759,9 @@ fn test_auto_released_payment_emits_pay_rel() {
     assert!(payment.resolution_reason.is_some());
 
     let expected_topic = soroban_sdk::Symbol::new(&env, "pay_rel");
-    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
-        .expect("topic must be a Symbol");
+    let got_topic: soroban_sdk::Symbol =
+        soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+            .expect("topic must be a Symbol");
     assert_eq!(got_topic, expected_topic);
 
     let (evt_id, evt_caller, evt_amount, _evt_reason): (BytesN<32>, Address, i128, String) =
@@ -1503,14 +1788,16 @@ fn test_pending_payment_does_not_emit_pay_rel() {
     // Read events before any further client call (see the auto-release test).
     let all_events = env.events().all();
     let (_, topics, _data) = all_events.last().unwrap();
-    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
-        .expect("topic must be a Symbol");
+    let got_topic: soroban_sdk::Symbol =
+        soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+            .expect("topic must be a Symbol");
     assert_eq!(got_topic, soroban_sdk::Symbol::new(&env, "pay_sub"));
 
     let pay_rel = soroban_sdk::Symbol::new(&env, "pay_rel");
     for (_, t, _) in all_events.iter() {
-        let topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &t.first().unwrap())
-            .expect("topic must be a Symbol");
+        let topic: soroban_sdk::Symbol =
+            soroban_sdk::TryFromVal::try_from_val(&env, &t.first().unwrap())
+                .expect("topic must be a Symbol");
         assert!(topic != pay_rel, "a pending payment must not emit pay_rel");
     }
 }
@@ -1528,8 +1815,9 @@ fn test_renew_suspended_vasp_fails() {
     client.update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
     let before = client.get_vasp(&vasp).expires_at;
 
-    let result = client.try_renew_vasp_registration(&admin, &vasp, &10);
-    assert!(result.is_err(), "renewing a suspended vasp must fail");
+    assert_panic_message("vasp not active", || {
+        client.renew_vasp_registration(&admin, &vasp, &10)
+    });
     assert_eq!(client.get_vasp(&vasp).expires_at, before);
 }
 
@@ -1543,8 +1831,9 @@ fn test_renew_revoked_vasp_fails() {
     let before = client.get_vasp(&vasp).expires_at;
 
     // A revoked vasp renewing itself is the exact scenario #173 closes.
-    let result = client.try_renew_vasp_registration(&vasp, &vasp, &10);
-    assert!(result.is_err(), "renewing a revoked vasp must fail");
+    assert_panic_message("vasp not active", || {
+        client.renew_vasp_registration(&vasp, &vasp, &10)
+    });
     assert_eq!(client.get_vasp(&vasp).expires_at, before);
     assert_eq!(client.get_vasp(&vasp).status, VaspStatus::Revoked);
 }
@@ -1560,7 +1849,10 @@ fn test_release_with_empty_reason_fails() {
 
     let result = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, ""));
     assert!(result.is_err(), "an empty release reason must be rejected");
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
 }
 
 #[test]
@@ -1569,8 +1861,12 @@ fn test_release_with_oversized_reason_fails() {
     let p = pending_payment(&env, &client, &admin);
 
     let oversized: std::string::String = "a".repeat(crate::MAX_REASON_LEN as usize + 1);
-    let result = client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, &oversized));
-    assert!(result.is_err(), "an oversized release reason must be rejected");
+    let result =
+        client.try_release_payment(&admin, &p.payment_id, &String::from_str(&env, &oversized));
+    assert!(
+        result.is_err(),
+        "an oversized release reason must be rejected"
+    );
 }
 
 #[test]
@@ -1578,9 +1874,16 @@ fn test_reject_with_empty_reason_fails() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
+    assert_panic_message("reason must not be empty", || {
+        client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, ""))
+    });
+    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
     let result = client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, ""));
     assert!(result.is_err(), "an empty reject reason must be rejected");
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Pending);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Pending
+    );
 }
 
 #[test]
@@ -1589,8 +1892,12 @@ fn test_reject_with_oversized_reason_fails() {
     let p = pending_payment(&env, &client, &admin);
 
     let oversized: std::string::String = "a".repeat(crate::MAX_REASON_LEN as usize + 1);
-    let result = client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, &oversized));
-    assert!(result.is_err(), "an oversized reject reason must be rejected");
+    let result =
+        client.try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, &oversized));
+    assert!(
+        result.is_err(),
+        "an oversized reject reason must be rejected"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1609,20 +1916,31 @@ fn test_attestation_hash_reused_across_payments_fails() {
     register(&env, &client, &admin, &to_vasp, None);
     client.set_threshold(&admin, &asset, &String::from_str(&env, "US"), &THRESHOLD);
 
-    let payment_1 = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
-    let payment_2 = client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
+    let payment_1 =
+        client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
+    let payment_2 =
+        client.submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &(THRESHOLD * 2));
 
     let shared_hash = BytesN::from_array(&env, &[9u8; 32]);
     let ivms_version = String::from_str(&env, "1.0");
 
     // First attestation with this hash succeeds.
     client.submit_attestation(&to_vasp, &payment_1, &shared_hash, &ivms_version);
-    assert_eq!(client.get_payment(&payment_1).unwrap().status, PaymentStatus::Released);
+    assert_eq!(
+        client.get_payment(&payment_1).unwrap().status,
+        PaymentStatus::Released
+    );
 
     // Reusing the same hash for a different payment must be rejected.
     let result = client.try_submit_attestation(&to_vasp, &payment_2, &shared_hash, &ivms_version);
-    assert!(result.is_err(), "reusing an attestation hash across payments must fail");
-    assert_eq!(client.get_payment(&payment_2).unwrap().status, PaymentStatus::Pending);
+    assert!(
+        result.is_err(),
+        "reusing an attestation hash across payments must fail"
+    );
+    assert_eq!(
+        client.get_payment(&payment_2).unwrap().status,
+        PaymentStatus::Pending
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1635,8 +1953,9 @@ fn test_set_vasp_expiry_seconds_rejects_zero() {
     let vasp = Address::generate(&env);
     register(&env, &client, &admin, &vasp, None);
 
-    let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &0u64);
-    assert!(result.is_err(), "zero expires_in_seconds must be rejected");
+    assert_panic_message("expires_in_seconds must be positive", || {
+        client.set_vasp_expiry_seconds(&admin, &vasp, &0u64)
+    });
 }
 
 #[test]
@@ -1647,7 +1966,10 @@ fn test_set_vasp_expiry_seconds_overflow_panics_not_generic() {
 
     // START is small, so u64::MAX as an offset overflows env.ledger().timestamp() + offset.
     let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &u64::MAX);
-    assert!(result.is_err(), "an overflowing expires_in_seconds must be rejected, not panic the host");
+    assert!(
+        result.is_err(),
+        "an overflowing expires_in_seconds must be rejected, not panic the host"
+    );
 }
 
 #[test]
@@ -1679,7 +2001,10 @@ fn test_register_vasp_rejects_duplicate_and_index_unchanged() {
         &BytesN::from_array(&env, &[2u8; 32]),
         &None,
     );
-    assert!(result.is_err(), "the has-assert alone must still reject a duplicate registration");
+    assert!(
+        result.is_err(),
+        "the has-assert alone must still reject a duplicate registration"
+    );
     // The redundant scan is gone, so this also confirms the index was never double-appended.
     assert_eq!(client.list_vasps().len(), 1);
 }
@@ -1735,7 +2060,10 @@ fn test_propose_action_still_creates_proposal_above_threshold_one() {
     client.set_approval_threshold(&admin, &2);
 
     let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
-    assert!(!client.is_registry_frozen(), "must not execute on the proposer's approval alone when threshold is 2");
+    assert!(
+        !client.is_registry_frozen(),
+        "must not execute on the proposer's approval alone when threshold is 2"
+    );
 
     client.approve_action(&admin2, &proposal_id);
     assert!(client.is_registry_frozen());
@@ -1750,15 +2078,16 @@ fn test_register_vasp_rejects_malformed_jurisdiction() {
     let (env, client, admin) = setup();
     let vasp = Address::generate(&env);
 
-    let result = client.try_register_vasp(
-        &admin,
-        &vasp,
-        &String::from_str(&env, "Test VASP"),
-        &String::from_str(&env, "usa"),
-        &BytesN::from_array(&env, &[1u8; 32]),
-        &None,
-    );
-    assert!(result.is_err());
+    assert_panic_message("jurisdiction must be a 2-letter ISO 3166-1 alpha-2 code", || {
+        client.register_vasp(
+            &admin,
+            &vasp,
+            &String::from_str(&env, "Test VASP"),
+            &String::from_str(&env, "usa"),
+            &BytesN::from_array(&env, &[1u8; 32]),
+            &None,
+        )
+    });
 }
 
 #[test]
@@ -1769,7 +2098,8 @@ fn test_set_threshold_rejects_malformed_jurisdiction() {
     let result = client.try_set_threshold(&admin, &asset, &String::from_str(&env, ""), &THRESHOLD);
     assert!(result.is_err());
 
-    let result = client.try_set_threshold(&admin, &asset, &String::from_str(&env, "usa"), &THRESHOLD);
+    let result =
+        client.try_set_threshold(&admin, &asset, &String::from_str(&env, "usa"), &THRESHOLD);
     assert!(result.is_err());
 }
 
@@ -1788,8 +2118,9 @@ fn test_remove_threshold_rejects_malformed_jurisdiction() {
     let (env, client, admin) = setup();
     let asset = Address::generate(&env);
 
-    let result = client.try_remove_threshold(&admin, &asset, &String::from_str(&env, "usa"));
-    assert!(result.is_err());
+    assert_panic_message("jurisdiction must be a 2-letter ISO 3166-1 alpha-2 code", || {
+        client.remove_threshold(&admin, &asset, &String::from_str(&env, "usa"))
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1801,15 +2132,16 @@ fn test_register_vasp_rejects_expiry_over_max() {
     let (env, client, admin) = setup();
     let vasp = Address::generate(&env);
 
-    let result = client.try_register_vasp(
-        &admin,
-        &vasp,
-        &String::from_str(&env, "Test VASP"),
-        &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[1u8; 32]),
-        &Some(crate::MAX_EXPIRY_DAYS + 1),
-    );
-    assert!(result.is_err());
+    assert_panic_message("expiry_days exceeds MAX_EXPIRY_DAYS", || {
+        client.register_vasp(
+            &admin,
+            &vasp,
+            &String::from_str(&env, "Test VASP"),
+            &String::from_str(&env, "US"),
+            &BytesN::from_array(&env, &[1u8; 32]),
+            &Some(crate::MAX_EXPIRY_DAYS + 1),
+        )
+    });
 }
 
 #[test]
@@ -1834,15 +2166,16 @@ fn test_register_vasp_rejects_zero_expiry_days() {
     let (env, client, admin) = setup();
     let vasp = Address::generate(&env);
 
-    let result = client.try_register_vasp(
-        &admin,
-        &vasp,
-        &String::from_str(&env, "Test VASP"),
-        &String::from_str(&env, "US"),
-        &BytesN::from_array(&env, &[1u8; 32]),
-        &Some(0u64),
-    );
-    assert!(result.is_err());
+    assert_panic_message("expiry_days must be positive", || {
+        client.register_vasp(
+            &admin,
+            &vasp,
+            &String::from_str(&env, "Test VASP"),
+            &String::from_str(&env, "US"),
+            &BytesN::from_array(&env, &[1u8; 32]),
+            &Some(0u64),
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1856,12 +2189,14 @@ fn test_set_vasp_expiry_seconds_requires_admin() {
     register(&env, &client, &admin, &vasp, None);
 
     let non_admin = Address::generate(&env);
-    let result = client.try_set_vasp_expiry_seconds(&non_admin, &vasp, &DAY);
-    assert!(result.is_err());
+    assert_panic_message("unauthorized: not an admin", || {
+        client.set_vasp_expiry_seconds(&non_admin, &vasp, &DAY)
+    });
 
     // The vasp itself is not an admin either, and cannot call this on its own behalf.
-    let result = client.try_set_vasp_expiry_seconds(&vasp, &vasp, &DAY);
-    assert!(result.is_err());
+    assert_panic_message("unauthorized: not an admin", || {
+        client.set_vasp_expiry_seconds(&vasp, &vasp, &DAY)
+    });
 
     // An admin succeeds.
     client.set_vasp_expiry_seconds(&admin, &vasp, &DAY);
@@ -1879,7 +2214,8 @@ fn test_set_vasp_expiry_seconds_payment_refused_after_expiry_passes() {
 
     let message_hash = BytesN::from_array(&env, &[1u8; 32]);
     let ivms_version = String::from_str(&env, "1.0");
-    let result = client.try_submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &ivms_version);
+    let result =
+        client.try_submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &ivms_version);
     assert!(result.is_err());
 
     // Confirm it would have succeeded before the new expiry passed.
@@ -1893,8 +2229,9 @@ fn test_set_vasp_expiry_seconds_zero_leaves_registration_unchanged() {
     let vasp = Address::generate(&env);
     register(&env, &client, &admin, &vasp, None);
 
-    let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &0u64);
-    assert!(result.is_err());
+    assert_panic_message("expires_in_seconds must be positive", || {
+        client.set_vasp_expiry_seconds(&admin, &vasp, &0u64)
+    });
     // The registration must stay unlimited; a rejected call must not partially apply.
     assert_eq!(client.get_vasp(&vasp).expires_at, None);
 }
@@ -1905,8 +2242,9 @@ fn test_set_vasp_expiry_seconds_rejects_overflow() {
     let vasp = Address::generate(&env);
     register(&env, &client, &admin, &vasp, None);
 
-    let result = client.try_set_vasp_expiry_seconds(&admin, &vasp, &u64::MAX);
-    assert!(result.is_err());
+    assert_panic_message("expires_in_seconds overflow", || {
+        client.set_vasp_expiry_seconds(&admin, &vasp, &u64::MAX)
+    });
     assert_eq!(client.get_vasp(&vasp).expires_at, None);
 }
 
@@ -1924,8 +2262,9 @@ fn test_set_vasp_expiry_seconds_event_contains_old_and_new_expiry() {
     let new_expires_at: u64 = client.get_vasp(&vasp).expires_at.unwrap();
 
     let expected_topic = soroban_sdk::Symbol::new(&env, "vasp_exp");
-    let got_topic: soroban_sdk::Symbol = soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
-        .expect("topic must be a Symbol");
+    let got_topic: soroban_sdk::Symbol =
+        soroban_sdk::TryFromVal::try_from_val(&env, &topics.first().unwrap())
+            .expect("topic must be a Symbol");
     assert_eq!(got_topic, expected_topic);
 
     let (evt_vasp, evt_old, evt_new): (Address, Option<u64>, u64) =
@@ -2028,7 +2367,10 @@ fn test_get_payments_by_vasp_page_cursor_walks_to_none_and_matches_full_list() {
         }
         cursor = next;
         calls += 1;
-        assert!(calls < 100, "cursor never reached None - infinite loop guard");
+        assert!(
+            calls < 100,
+            "cursor never reached None - infinite loop guard"
+        );
     }
 
     let full = client.get_payments_by_vasp(&from_vasp, &true);
@@ -2095,8 +2437,7 @@ fn test_initialize_requires_auth() {
     let client = ComplyRailContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
 
-    let result = client.mock_auths(&[]).try_initialize(&admin);
-    assert!(result.is_err());
+    assert_invocation_aborted(client.mock_auths(&[]).try_initialize(&admin));
 }
 
 #[test]
@@ -2104,15 +2445,16 @@ fn test_add_admin_requires_auth() {
     let (env, client, admin) = setup();
     let new_admin = Address::generate(&env);
 
-    let result = client.mock_auths(&[]).try_add_admin(&admin, &new_admin);
-    assert!(result.is_err());
+    assert_invocation_aborted(client.mock_auths(&[]).try_add_admin(&admin, &new_admin));
 }
 
 #[test]
 fn test_set_registry_frozen_requires_auth() {
     let (_env, client, admin) = setup();
 
-    let result = client.mock_auths(&[]).try_set_registry_frozen(&admin, &true);
+    let result = client
+        .mock_auths(&[])
+        .try_set_registry_frozen(&admin, &true);
     assert!(result.is_err());
 }
 
@@ -2120,7 +2462,9 @@ fn test_set_registry_frozen_requires_auth() {
 fn test_set_approval_threshold_requires_auth() {
     let (_env, client, admin) = setup();
 
-    let result = client.mock_auths(&[]).try_set_approval_threshold(&admin, &2i32);
+    let result = client
+        .mock_auths(&[])
+        .try_set_approval_threshold(&admin, &2i32);
     assert!(result.is_err());
 }
 
@@ -2131,7 +2475,7 @@ fn test_propose_action_requires_auth() {
     let result = client
         .mock_auths(&[])
         .try_propose_action(&admin, &ProposalKind::FreezeRegistry);
-    assert!(result.is_err());
+    assert_invocation_aborted(result);
 }
 
 #[test]
@@ -2144,7 +2488,9 @@ fn test_approve_action_requires_auth() {
     // proposal, since 2 approvals meets the threshold of 2).
     let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
 
-    let result = client.mock_auths(&[]).try_approve_action(&admin2, &proposal_id);
+    let result = client
+        .mock_auths(&[])
+        .try_approve_action(&admin2, &proposal_id);
     assert!(result.is_err());
 }
 
@@ -2161,7 +2507,7 @@ fn test_register_vasp_requires_auth() {
         &BytesN::from_array(&env, &[1u8; 32]),
         &None,
     );
-    assert!(result.is_err());
+    assert_invocation_aborted(result);
 }
 
 #[test]
@@ -2170,7 +2516,9 @@ fn test_renew_vasp_registration_requires_auth() {
     let vasp = Address::generate(&env);
     register(&env, &client, &admin, &vasp, Some(30));
 
-    let result = client.mock_auths(&[]).try_renew_vasp_registration(&admin, &vasp, &10);
+    let result = client
+        .mock_auths(&[])
+        .try_renew_vasp_registration(&admin, &vasp, &10);
     assert!(result.is_err());
 }
 
@@ -2183,7 +2531,7 @@ fn test_set_vasp_expiry_seconds_requires_auth() {
     let result = client
         .mock_auths(&[])
         .try_set_vasp_expiry_seconds(&admin, &vasp, &DAY);
-    assert!(result.is_err());
+    assert_invocation_aborted(result);
 }
 
 #[test]
@@ -2192,9 +2540,10 @@ fn test_update_vasp_status_requires_auth() {
     let vasp = Address::generate(&env);
     register(&env, &client, &admin, &vasp, None);
 
-    let result = client
-        .mock_auths(&[])
-        .try_update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
+    let result =
+        client
+            .mock_auths(&[])
+            .try_update_vasp_status(&admin, &vasp, &VaspStatus::Suspended);
     assert!(result.is_err());
 }
 
@@ -2204,9 +2553,10 @@ fn test_set_threshold_requires_auth() {
     let asset = Address::generate(&env);
     let jurisdiction = String::from_str(&env, "US");
 
-    let result = client
-        .mock_auths(&[])
-        .try_set_threshold(&admin, &asset, &jurisdiction, &THRESHOLD);
+    let result =
+        client
+            .mock_auths(&[])
+            .try_set_threshold(&admin, &asset, &jurisdiction, &THRESHOLD);
     assert!(result.is_err());
 }
 
@@ -2220,7 +2570,7 @@ fn test_remove_threshold_requires_auth() {
     let result = client
         .mock_auths(&[])
         .try_remove_threshold(&admin, &asset, &jurisdiction);
-    assert!(result.is_err());
+    assert_invocation_aborted(result);
 }
 
 #[test]
@@ -2233,9 +2583,13 @@ fn test_submit_payment_requires_auth() {
     register(&env, &client, &admin, &from_vasp, None);
     register(&env, &client, &admin, &to_vasp, None);
 
-    let result = client
-        .mock_auths(&[])
-        .try_submit_payment(&from_vasp, &to_vasp, &beneficiary, &asset, &1i128);
+    let result = client.mock_auths(&[]).try_submit_payment(
+        &from_vasp,
+        &to_vasp,
+        &beneficiary,
+        &asset,
+        &1i128,
+    );
     assert!(result.is_err());
 }
 
@@ -2250,7 +2604,7 @@ fn test_submit_attestation_requires_auth() {
         &BytesN::from_array(&env, &[7u8; 32]),
         &String::from_str(&env, "1.0"),
     );
-    assert!(result.is_err());
+    assert_invocation_aborted(result);
 }
 
 #[test]
@@ -2258,9 +2612,11 @@ fn test_release_payment_requires_auth() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    let result = client
-        .mock_auths(&[])
-        .try_release_payment(&admin, &p.payment_id, &String::from_str(&env, "ok"));
+    let result = client.mock_auths(&[]).try_release_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "ok"),
+    );
     assert!(result.is_err());
 }
 
@@ -2269,9 +2625,11 @@ fn test_reject_payment_requires_auth() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
 
-    let result = client
-        .mock_auths(&[])
-        .try_reject_payment(&admin, &p.payment_id, &String::from_str(&env, "no"));
+    let result = client.mock_auths(&[]).try_reject_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "no"),
+    );
     assert!(result.is_err());
 }
 
@@ -2279,12 +2637,13 @@ fn test_reject_payment_requires_auth() {
 fn test_reclaim_payment_requires_auth() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
-    env.ledger().set_timestamp(START + crate::PAYMENT_WINDOW_SECS + DAY);
+    env.ledger()
+        .set_timestamp(START + crate::PAYMENT_WINDOW_SECS + DAY);
 
     let result = client
         .mock_auths(&[])
         .try_reclaim_payment(&p.from_vasp, &p.payment_id);
-    assert!(result.is_err());
+    assert_invocation_aborted(result);
 }
 
 #[test]
@@ -2294,9 +2653,8 @@ fn test_prune_resolved_payments_requires_auth() {
     let result = client
         .mock_auths(&[])
         .try_prune_resolved_payments(&admin, &soroban_sdk::Vec::new(&env));
-    assert!(result.is_err());
+    assert_invocation_aborted(result);
 }
-
 
 // ---------------------------------------------------------------------------
 // Pruning across index page boundaries (#187 paged index, #164 index cleanup)
@@ -2372,7 +2730,11 @@ fn test_approve_action_uses_threshold_snapshot_not_live_value() {
     // Raise the threshold to 3 while the freeze proposal above is still open.
     let threshold_change_id = client.set_approval_threshold(&admin, &3);
     client.approve_action(&admin2, &threshold_change_id);
-    assert_eq!(client.get_approval_threshold(), 3, "live threshold must now be 3");
+    assert_eq!(
+        client.get_approval_threshold(),
+        3,
+        "live threshold must now be 3"
+    );
 
     // The freeze proposal snapshotted a required count of 2 when it was
     // created, so a second approval -- not a third -- must still execute it.
@@ -2395,8 +2757,10 @@ fn test_approve_action_rejects_approval_after_proposal_expires() {
     // Advance past the proposal's 7-day approval window.
     env.ledger().set_timestamp(START + 8 * DAY);
 
-    let result = client.try_approve_action(&admin2, &proposal_id);
-    assert!(result.is_err(), "approving an expired proposal must fail");
+    assert_comply_error(
+        client.try_approve_action(&admin2, &proposal_id),
+        ComplyError::ProposalExpired,
+    );
     assert!(!client.is_registry_frozen());
 }
 
@@ -2425,7 +2789,6 @@ fn test_executed_proposal_is_removed_after_retention_period() {
 }
 
 #[test]
-#[should_panic(expected = "an open proposal of this kind already exists")]
 fn test_propose_action_rejects_duplicate_open_proposal_of_same_kind() {
     let (env, client, admin) = setup();
     add_second_admin(&env, &client, &admin);
@@ -2434,7 +2797,9 @@ fn test_propose_action_rejects_duplicate_open_proposal_of_same_kind() {
     client.propose_action(&admin, &ProposalKind::FreezeRegistry);
 
     // A second freeze proposal while the first is still open must be rejected.
-    client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+    assert_panic_message("an open proposal of this kind already exists", || {
+        client.propose_action(&admin, &ProposalKind::FreezeRegistry)
+    });
 }
 
 #[test]
@@ -2469,7 +2834,10 @@ fn test_submit_attestation_works_while_registry_frozen() {
     let ivms_version = String::from_str(&env, "1.0");
     client.submit_attestation(&p.to_vasp, &p.payment_id, &message_hash, &ivms_version);
 
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Released
+    );
 }
 
 #[test]
@@ -2478,9 +2846,16 @@ fn test_release_payment_works_while_registry_frozen() {
     let p = pending_payment(&env, &client, &admin);
     client.set_registry_frozen(&admin, &true);
 
-    client.release_payment(&admin, &p.payment_id, &String::from_str(&env, "manual release"));
+    client.release_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "manual release"),
+    );
 
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Released);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Released
+    );
 }
 
 #[test]
@@ -2489,9 +2864,16 @@ fn test_reject_payment_works_while_registry_frozen() {
     let p = pending_payment(&env, &client, &admin);
     client.set_registry_frozen(&admin, &true);
 
-    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "manual reject"));
+    client.reject_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "manual reject"),
+    );
 
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Rejected
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2544,6 +2926,56 @@ fn test_adm_add_event_payload_is_new_admin_and_caller() {
         soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
     assert_eq!(evt_new_admin, new_admin);
     assert_eq!(evt_caller, admin);
+}
+
+#[test]
+fn test_appr_th_event_payload_is_previous_and_new_threshold() {
+    let (env, client, admin) = setup();
+
+    client.set_approval_threshold(&admin, &2);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "appr_th"));
+    let (evt_previous, evt_new): (i32, i32) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_previous, 1);
+    assert_eq!(evt_new, 2);
+}
+
+#[test]
+fn test_proposal_events_include_ids_callers_and_approval_count() {
+    let (env, client, admin) = setup();
+    let second_admin = Address::generate(&env);
+    let third_admin = Address::generate(&env);
+    client.add_admin(&admin, &second_admin);
+    client.add_admin(&admin, &third_admin);
+    client.set_approval_threshold(&admin, &3);
+
+    let proposal_id = client.propose_action(&admin, &ProposalKind::FreezeRegistry);
+
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_new"));
+    let (evt_id, evt_proposer): (u32, Address) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, proposal_id);
+    assert_eq!(evt_proposer, admin);
+
+    assert!(!client.approve_action(&second_admin, &proposal_id).unwrap());
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_apr"));
+    let (evt_id, evt_caller, evt_approvals): (u32, Address, u32) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, proposal_id);
+    assert_eq!(evt_caller, second_admin);
+    assert_eq!(evt_approvals, 2);
+
+    assert!(client.approve_action(&third_admin, &proposal_id).unwrap());
+    let (topic, data) = last_event_topic_and_data(&env);
+    assert_eq!(topic, soroban_sdk::Symbol::new(&env, "prop_exe"));
+    let (evt_id, evt_caller): (u32, Address) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    assert_eq!(evt_id, proposal_id);
+    assert_eq!(evt_caller, third_admin);
 }
 
 #[test]
@@ -2673,12 +3105,8 @@ fn test_pay_rel_event_payload_is_id_caller_amount_and_reason() {
 
     let (topic, data) = last_event_topic_and_data(&env);
     assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_rel"));
-    let (evt_id, evt_caller, evt_amount, evt_reason): (
-        BytesN<32>,
-        Address,
-        i128,
-        String,
-    ) = soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    let (evt_id, evt_caller, evt_amount, evt_reason): (BytesN<32>, Address, i128, String) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
     assert_eq!(evt_id, p.payment_id);
     assert_eq!(evt_caller, admin);
     assert_eq!(evt_amount, THRESHOLD * 2);
@@ -2695,12 +3123,8 @@ fn test_pay_rej_event_payload_is_id_caller_amount_and_reason() {
 
     let (topic, data) = last_event_topic_and_data(&env);
     assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_rej"));
-    let (evt_id, evt_caller, evt_amount, evt_reason): (
-        BytesN<32>,
-        Address,
-        i128,
-        String,
-    ) = soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    let (evt_id, evt_caller, evt_amount, evt_reason): (BytesN<32>, Address, i128, String) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
     assert_eq!(evt_id, p.payment_id);
     assert_eq!(evt_caller, admin);
     assert_eq!(evt_amount, THRESHOLD * 2);
@@ -2715,21 +3139,27 @@ fn test_held_payment_can_be_rejected_and_pay_rej_reports_it() {
     let (env, client, admin) = setup();
     let p = pending_payment(&env, &client, &admin);
     client.update_vasp_status(&admin, &p.from_vasp, &VaspStatus::Suspended);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Held);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Held
+    );
 
-    client.reject_payment(&admin, &p.payment_id, &String::from_str(&env, "sender suspended"));
+    client.reject_payment(
+        &admin,
+        &p.payment_id,
+        &String::from_str(&env, "sender suspended"),
+    );
 
     let (topic, data) = last_event_topic_and_data(&env);
     assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_rej"));
-    let (evt_id, _evt_caller, evt_amount, _evt_reason): (
-        BytesN<32>,
-        Address,
-        i128,
-        String,
-    ) = soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
+    let (evt_id, _evt_caller, evt_amount, _evt_reason): (BytesN<32>, Address, i128, String) =
+        soroban_sdk::TryFromVal::try_from_val(&env, &data).expect("event data must decode");
     assert_eq!(evt_id, p.payment_id);
     assert_eq!(evt_amount, THRESHOLD * 2);
-    assert_eq!(client.get_payment(&p.payment_id).unwrap().status, PaymentStatus::Rejected);
+    assert_eq!(
+        client.get_payment(&p.payment_id).unwrap().status,
+        PaymentStatus::Rejected
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2759,7 +3189,11 @@ fn test_prune_at_max_batch_succeeds() {
 
     // A batch exactly at the cap must succeed.
     let pruned = client.prune_resolved_payments(&admin, &ids);
-    assert_eq!(pruned, crate::MAX_PRUNE_BATCH, "all MAX_PRUNE_BATCH payments must be pruned");
+    assert_eq!(
+        pruned,
+        crate::MAX_PRUNE_BATCH,
+        "all MAX_PRUNE_BATCH payments must be pruned"
+    );
 }
 
 #[test]
@@ -2785,7 +3219,10 @@ fn test_prune_above_max_batch_fails() {
 
     // A batch one over the cap must be rejected.
     let result = client.try_prune_resolved_payments(&admin, &ids);
-    assert!(result.is_err(), "a batch above MAX_PRUNE_BATCH must be rejected");
+    assert!(
+        result.is_err(),
+        "a batch above MAX_PRUNE_BATCH must be rejected"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2799,8 +3236,9 @@ fn test_renew_zero_extension_days_fails() {
     register(&env, &client, &admin, &vasp, Some(30));
     let before = client.get_vasp(&vasp).expires_at;
 
-    let result = client.try_renew_vasp_registration(&admin, &vasp, &0u64);
-    assert!(result.is_err(), "zero extension_days must be rejected");
+    assert_panic_message("extension_days must be positive", || {
+        client.renew_vasp_registration(&admin, &vasp, &0u64)
+    });
     // The expiry must not have changed.
     assert_eq!(client.get_vasp(&vasp).expires_at, before);
 }
@@ -2830,10 +3268,11 @@ fn test_set_registry_frozen_repeated_emits_no_second_event() {
     assert!(events_after_first > 0);
 
     // Repeated freeze with the same value: must not emit another event.
+    // env.events().all() only reports the most recent invocation.
     client.set_registry_frozen(&admin, &true);
     let events_after_second = env.events().all().len();
     assert_eq!(
-        events_after_second, events_after_first,
+        events_after_second, 0,
         "a repeated freeze with the same flag value must not emit a second frozen event"
     );
 
@@ -2849,16 +3288,21 @@ fn test_set_registry_frozen_repeated_unfreeze_emits_no_second_event() {
     // Unfreeze once.
     client.set_registry_frozen(&admin, &false);
     let events_after_unfreeze = env.events().all().len();
+    assert!(events_after_unfreeze > 0, "unfreeze should emit an event");
 
     // Repeated unfreeze: must not emit another event.
+    // env.events().all() only reports the most recent invocation.
     client.set_registry_frozen(&admin, &false);
     let events_after_repeated = env.events().all().len();
     assert_eq!(
-        events_after_repeated, events_after_unfreeze,
+        events_after_repeated, 0,
         "a repeated unfreeze with the same flag value must not emit a second frozen event"
     );
 
-    assert!(!client.is_registry_frozen(), "registry must still be unfrozen");
+    assert!(
+        !client.is_registry_frozen(),
+        "registry must still be unfrozen"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2872,7 +3316,10 @@ fn test_propose_action_rejects_zero_threshold() {
     client.set_approval_threshold(&admin, &2);
 
     let result = client.try_propose_action(&admin, &ProposalKind::SetApprovalThreshold(0));
-    assert!(result.is_err(), "a zero threshold proposal must be rejected");
+    assert!(
+        result.is_err(),
+        "a zero threshold proposal must be rejected"
+    );
 }
 
 #[test]
@@ -2882,7 +3329,10 @@ fn test_propose_action_rejects_negative_threshold() {
     client.set_approval_threshold(&admin, &2);
 
     let result = client.try_propose_action(&admin, &ProposalKind::SetApprovalThreshold(-5));
-    assert!(result.is_err(), "a negative threshold proposal must be rejected");
+    assert!(
+        result.is_err(),
+        "a negative threshold proposal must be rejected"
+    );
 }
 
 #[test]

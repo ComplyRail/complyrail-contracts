@@ -84,6 +84,12 @@ VaspEntry {
 }
 ```
 
+### Storage TTL and keep-alive policy
+
+Persistent VASP records, payment-index counts, and payment-index pages use ledger-based TTL. Writes extend these entries, `get_vasp` and payment submission refresh VASP records, and payment-index reads refresh the count and pages they depend on. The permissionless entry points `bump_vasp_ttl(vasp)` and `bump_payment_index_ttl(vasp, as_sender)` let an indexer or operator keep idle records alive without admin or VASP authorization. They do not alter `expires_at`, so they cannot renew an expired business registration.
+
+The registration API caps `expiry_days` at 3,650 days (10 years). That business maximum is deliberately documented separately from the 500,000-ledger storage extension window: deployments must arrange periodic reads or permissionless bumps for long-lived, idle registrations and indexes.
+
 ### PaymentStatus state machine (#160, #161)
 
 | From | To | Trigger | Notes |
