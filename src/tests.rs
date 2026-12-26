@@ -828,7 +828,7 @@ fn test_set_registry_frozen_single_admin_executes_immediately() {
 }
 
 #[test]
-fn test_set_approval_threshold_single_admin_executes_immediately() {
+fn test_set_approval_threshold_with_two_admins_and_threshold_one_executes_immediately() {
     let (env, client, admin) = setup();
     // Add a second admin first so threshold-2 is reachable.
     add_second_admin(&env, &client, &admin);
