@@ -12,8 +12,8 @@ INTERACT="$REPO_ROOT/interact.sh"
 
 # Placeholder strkeys with valid format and CRC16 checksums, so the scripts'
 # fail-closed validation accepts them. Nothing is ever sent to a network.
-CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4"
+G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
 
 setup() {
   export CONTRACT_ID
@@ -72,6 +72,19 @@ setup() {
   printf '%s' "$output" | grep -q "\[dry-run\] stellar contract deploy --wasm .* --network public"
 }
 
+@test "deploy.sh works when run from another working directory (#278)" {
+  local other
+  other="$(mktemp -d)"
+  run bash -c 'cd "$1" && "$2" testnet --yes --dry-run' _ "$other" "$DEPLOY"
+  rm -rf "$other"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | grep -q "\[dry-run\] stellar contract deploy"
+  # The Docker mount must point at the repository, not the caller's directory.
+  if command -v docker >/dev/null 2>&1; then
+    printf '%s' "$output" | grep -Fq -- "-v $REPO_ROOT:/workspace"
+  fi
+}
+
 # --------------------------------------------------------------------------
 # interact.sh: argument parsing
 # --------------------------------------------------------------------------
@@ -109,7 +122,7 @@ setup() {
 }
 
 @test "interact.sh rejects a CONTRACT_ID with a broken CRC16 checksum" {
-  CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+  CONTRACT_ID="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
   export CONTRACT_ID
   run "$INTERACT" testnet status --dry-run
   [ "$status" -ne 0 ]
@@ -170,6 +183,48 @@ setup() {
   [ "$status" -eq 0 ]
   printf '%s' "$output" | grep -q "\[dry-run\] stellar contract invoke"
   printf '%s' "$output" | grep -Fq -- "--amount 100000"
+}
+
+# --------------------------------------------------------------------------
+# #275: register-vasp validates expiry_days before sending a transaction
+# --------------------------------------------------------------------------
+
+@test "interact.sh register-vasp dry-run prints the invocation for a valid expiry_days" {
+  run "$INTERACT" testnet register-vasp "$G_ADMIN" "$G_ADMIN" "Acme" US \
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" 365 --dry-run
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | grep -q -- "-- register_vasp"
+  printf '%s' "$output" | grep -Fq -- "--expiry_days 365"
+}
+
+@test "interact.sh register-vasp rejects a non-numeric expiry_days" {
+  run "$INTERACT" testnet register-vasp "$G_ADMIN" "$G_ADMIN" "Acme" US \
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" 30d --dry-run
+  [ "$status" -ne 0 ]
+  printf '%s' "$output" | grep -q "expiry_days must be a positive integer"
+}
+
+@test "interact.sh register-vasp rejects a negative expiry_days" {
+  run "$INTERACT" testnet register-vasp "$G_ADMIN" "$G_ADMIN" "Acme" US \
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" -1 --dry-run
+  [ "$status" -ne 0 ]
+  if printf '%s' "$output" | grep -q "\[dry-run\]"; then
+    return 1
+  fi
+}
+
+@test "interact.sh register-vasp rejects a zero expiry_days" {
+  run "$INTERACT" testnet register-vasp "$G_ADMIN" "$G_ADMIN" "Acme" US \
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" 0 --dry-run
+  [ "$status" -ne 0 ]
+  printf '%s' "$output" | grep -q "expiry_days must be a positive integer"
+}
+
+@test "interact.sh register-vasp rejects an expiry_days above MAX_EXPIRY_DAYS" {
+  run "$INTERACT" testnet register-vasp "$G_ADMIN" "$G_ADMIN" "Acme" US \
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" 3651 --dry-run
+  [ "$status" -ne 0 ]
+  printf '%s' "$output" | grep -q "expiry_days must be at most 3650"
 }
 
 # --------------------------------------------------------------------------

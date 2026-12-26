@@ -10,7 +10,9 @@ mod tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod fuzz_tests;
 
-use soroban_sdk::{contract, contracterror, contractimpl, Address, Env, String, BytesN, symbol_short};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, symbol_short, Address, BytesN, Env, String,
+};
 use types::*;
 
 /// How long a payment may stay pending before it can no longer be attested (#33).
@@ -83,22 +85,33 @@ pub struct ComplyRailContract;
 impl ComplyRailContract {
     pub fn initialize(env: Env, admin: Address) {
         // Only the first call may set the admin list (#1).
-        assert!(!env.storage().instance().has(&symbol_short!("init")), "already initialized");
+        assert!(
+            !env.storage().instance().has(&symbol_short!("init")),
+            "already initialized"
+        );
         env.storage().instance().set(&symbol_short!("init"), &true);
         admin.require_auth();
         let mut admins: soroban_sdk::Vec<Address> = soroban_sdk::Vec::new(&env);
-        env.storage().instance().set(&(symbol_short!("admin"), admin.clone()), &true);
+        env.storage()
+            .instance()
+            .set(&(symbol_short!("admin"), admin.clone()), &true);
         admins.push_back(admin.clone());
-        env.storage().instance().set(&symbol_short!("admins"), &admins);
-        env.storage().instance().set(&symbol_short!("min_appr"), &1i32);
-        env.events().publish((symbol_short!("init"),), (admin, 1i32));
+        env.storage()
+            .instance()
+            .set(&symbol_short!("admins"), &admins);
+        env.storage()
+            .instance()
+            .set(&symbol_short!("min_appr"), &1i32);
+        env.events()
+            .publish((symbol_short!("init"),), (admin, 1i32));
     }
 
     pub fn add_admin(env: Env, caller: Address, new_admin: Address) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
-        let mut admins: soroban_sdk::Vec<Address> = env.storage()
+        let mut admins: soroban_sdk::Vec<Address> = env
+            .storage()
             .instance()
             .get(&symbol_short!("admins"))
             .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
@@ -108,10 +121,15 @@ impl ComplyRailContract {
         }
 
         assert!(admins.len() < MAX_ADMINS, "admin list is full");
-        env.storage().instance().set(&(symbol_short!("admin"), new_admin.clone()), &true);
+        env.storage()
+            .instance()
+            .set(&(symbol_short!("admin"), new_admin.clone()), &true);
         admins.push_back(new_admin.clone());
-        env.storage().instance().set(&symbol_short!("admins"), &admins);
-        env.events().publish((symbol_short!("adm_add"),), (new_admin.clone(), caller));
+        env.storage()
+            .instance()
+            .set(&symbol_short!("admins"), &admins);
+        env.events()
+            .publish((symbol_short!("adm_add"),), (new_admin.clone(), caller));
     }
 
     /// Emergency switch: while frozen, no new payments can be submitted (#49).
@@ -140,7 +158,10 @@ impl ComplyRailContract {
     }
 
     pub fn is_registry_frozen(env: Env) -> bool {
-        env.storage().instance().get(&symbol_short!("frozen")).unwrap_or(false)
+        env.storage()
+            .instance()
+            .get(&symbol_short!("frozen"))
+            .unwrap_or(false)
     }
 
     pub fn get_admins(env: Env) -> soroban_sdk::Vec<Address> {
@@ -258,10 +279,8 @@ impl ComplyRailContract {
             proposal.executed_at = Some(env.ledger().timestamp());
             env.storage().instance().set(&key, &proposal);
             Self::execute_proposal(&env, &proposal.kind);
-            env.events().publish(
-                (symbol_short!("prop_exe"),),
-                (proposal_id, caller),
-            );
+            env.events()
+                .publish((symbol_short!("prop_exe"),), (proposal_id, caller));
             Ok(true)
         } else {
             env.storage().instance().set(&key, &proposal);
@@ -293,7 +312,10 @@ impl ComplyRailContract {
         Self::require_admin(&env, &caller);
 
         // An all-zero key cannot be a real public key (#12).
-        assert!(public_key.to_array() != [0u8; 32], "public key must not be all zeros");
+        assert!(
+            public_key.to_array() != [0u8; 32],
+            "public key must not be all zeros"
+        );
 
         // A public key already in use by another VASP must be refused, so
         // encrypted IVMS101 payloads addressed by key cannot reach the wrong
@@ -307,15 +329,24 @@ impl ComplyRailContract {
         Self::validate_jurisdiction(&env, &jurisdiction, false);
 
         // Re-registering an existing VASP would overwrite its status and expiry (#3).
-        assert!(!env.storage().persistent().has(&vasp), "vasp already registered");
-        assert!(!Self::is_admin(&env, &vasp), "an admin cannot be registered as a vasp");
+        assert!(
+            !env.storage().persistent().has(&vasp),
+            "vasp already registered"
+        );
+        assert!(
+            !Self::is_admin(&env, &vasp),
+            "an admin cannot be registered as a vasp"
+        );
 
         if let Some(days) = expiry_days {
             // Zero would set expires_at to "now", making the VASP ineligible
             // for any payment the instant it is registered (#177).
             assert!(days > 0, "expiry_days must be positive");
             // An unbounded registration length defeats the point of an expiry (#178).
-            assert!(days <= MAX_EXPIRY_DAYS, "expiry_days exceeds MAX_EXPIRY_DAYS");
+            assert!(
+                days <= MAX_EXPIRY_DAYS,
+                "expiry_days exceeds MAX_EXPIRY_DAYS"
+            );
         }
 
         let expiry = expiry_days.map(|days| {
@@ -337,7 +368,9 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&vasp, &entry);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         // Record the public key → VASP address mapping so duplicate-key
         // registrations can be detected on future calls (#261).
@@ -347,14 +380,18 @@ impl ComplyRailContract {
         // No duplicate scan here: the `has` assert above already guarantees `vasp`
         // is not yet registered, and persistent storage and this index are always
         // written together in this function, so a scan can never find a match (#179).
-        let mut vasps: soroban_sdk::Vec<Address> = env.storage()
+        let mut vasps: soroban_sdk::Vec<Address> = env
+            .storage()
             .instance()
             .get(&symbol_short!("vasps"))
             .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
         vasps.push_back(vasp.clone());
-        env.storage().instance().set(&symbol_short!("vasps"), &vasps);
+        env.storage()
+            .instance()
+            .set(&symbol_short!("vasps"), &vasps);
 
-        env.events().publish((symbol_short!("vasp_reg"),), (vasp.clone(), caller));
+        env.events()
+            .publish((symbol_short!("vasp_reg"),), (vasp.clone(), caller));
     }
 
     pub fn list_vasps(env: Env) -> soroban_sdk::Vec<Address> {
@@ -362,6 +399,20 @@ impl ComplyRailContract {
             .instance()
             .get(&symbol_short!("vasps"))
             .unwrap_or_else(|| soroban_sdk::Vec::new(&env))
+    }
+
+    /// Permissionlessly refresh the persistent TTL of a VASP registration.
+    /// Missing entries are ignored so stale keep-alive calls are harmless.
+    pub fn bump_vasp_ttl(env: Env, vasp: Address) {
+        if env.storage().persistent().has(&vasp) {
+            env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        }
+    }
+
+    /// Permissionlessly refresh one VASP payment index, including its count
+    /// entry and all existing fixed-size pages.
+    pub fn bump_payment_index_ttl(env: Env, vasp: Address, as_sender: bool) {
+        Self::bump_index_ttl(&env, &vasp, as_sender);
     }
 
     pub fn renew_vasp_registration(env: Env, caller: Address, vasp: Address, extension_days: u64) {
@@ -376,7 +427,11 @@ impl ComplyRailContract {
         // producing event noise with no meaningful effect (#245).
         assert!(extension_days > 0, "extension_days must be positive");
 
-        let mut entry: VaspEntry = env.storage().persistent().get(&vasp).expect("vasp not found");
+        let mut entry: VaspEntry = env
+            .storage()
+            .persistent()
+            .get(&vasp)
+            .expect("vasp not found");
 
         // A suspended or revoked VASP must not be able to extend its own
         // expiry while its status stays non-Active (#173).
@@ -389,7 +444,11 @@ impl ComplyRailContract {
         // max(now, expires_at) so renewing an expired VASP makes it valid again.
         if let Some(current_expiry) = entry.expires_at {
             let now = env.ledger().timestamp();
-            let base = if current_expiry > now { current_expiry } else { now };
+            let base = if current_expiry > now {
+                current_expiry
+            } else {
+                now
+            };
             let extension = extension_days
                 .checked_mul(86400)
                 .and_then(|secs| base.checked_add(secs))
@@ -400,7 +459,9 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&vasp, &entry);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // Payload includes old and new expires_at so indexers need no extra read (#16).
         // `symbol_short!` allows at most 9 characters, so build this 10-character topic with `Symbol::new`.
         env.events().publish(
@@ -413,15 +474,27 @@ impl ComplyRailContract {
     ///
     /// Day-based `register_vasp` and `renew_vasp_registration` are unchanged, so
     /// existing callers keep working.
-    pub fn set_vasp_expiry_seconds(env: Env, caller: Address, vasp: Address, expires_in_seconds: u64) {
+    pub fn set_vasp_expiry_seconds(
+        env: Env,
+        caller: Address,
+        vasp: Address,
+        expires_in_seconds: u64,
+    ) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
         // Zero would set expires_at to "now", making the VASP immediately
         // ineligible with no indication why (#176, mirrors #177's register_vasp check).
-        assert!(expires_in_seconds > 0, "expires_in_seconds must be positive");
+        assert!(
+            expires_in_seconds > 0,
+            "expires_in_seconds must be positive"
+        );
 
-        let mut entry: VaspEntry = env.storage().persistent().get(&vasp).expect("vasp not found");
+        let mut entry: VaspEntry = env
+            .storage()
+            .persistent()
+            .get(&vasp)
+            .expect("vasp not found");
         // Capture the expiry before mutation so it can be included in the event (#175).
         let old_expires_at = entry.expires_at;
         let new_expires_at = env
@@ -434,7 +507,9 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&vasp, &entry);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // Payload includes old and new expires_at so indexers need no extra read (#175).
         env.events().publish(
             (symbol_short!("vasp_exp"),),
@@ -446,13 +521,22 @@ impl ComplyRailContract {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
-        let mut entry: VaspEntry = env.storage().persistent().get(&vasp).expect("vasp not found");
-        assert!(entry.status.can_transition_to(&status), "invalid vasp status transition");
+        let mut entry: VaspEntry = env
+            .storage()
+            .persistent()
+            .get(&vasp)
+            .expect("vasp not found");
+        assert!(
+            entry.status.can_transition_to(&status),
+            "invalid vasp status transition"
+        );
         entry.status = status;
         entry.updated_at = env.ledger().timestamp();
         env.storage().persistent().set(&vasp, &entry);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&vasp, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         // Pending payments touching a suspended or revoked VASP are held (#44).
         // Walk only this VASP's own sender/receiver index (#62) instead of every
@@ -462,7 +546,8 @@ impl ComplyRailContract {
             let sent_ids = Self::get_payments_by_vasp(env.clone(), vasp.clone(), true);
             let received_ids = Self::get_payments_by_vasp(env.clone(), vasp.clone(), false);
             for payment_id in sent_ids.iter().chain(received_ids.iter()) {
-                let mut payment: PaymentRecord = env.storage()
+                let mut payment: PaymentRecord = env
+                    .storage()
                     .persistent()
                     .get(&payment_id)
                     .expect("payment not found");
@@ -470,7 +555,11 @@ impl ComplyRailContract {
                     payment.status = PaymentStatus::Held;
                     env.storage().persistent().set(&payment_id, &payment);
                     // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-                    env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+                    env.storage().persistent().extend_ttl(
+                        &payment_id,
+                        LEDGER_TTL_THRESHOLD,
+                        LEDGER_TTL_EXTEND,
+                    );
                 }
             }
         } else {
@@ -482,14 +571,22 @@ impl ComplyRailContract {
             for as_sender in [true, false] {
                 let ids = Self::get_payments_by_vasp(env.clone(), vasp.clone(), as_sender);
                 for payment_id in ids.iter() {
-                    if let Some(mut payment) = env.storage().persistent().get::<_, PaymentRecord>(&payment_id) {
+                    if let Some(mut payment) = env
+                        .storage()
+                        .persistent()
+                        .get::<_, PaymentRecord>(&payment_id)
+                    {
                         if payment.status == PaymentStatus::Held
                             && now <= payment.created_at + PAYMENT_WINDOW_SECS
                         {
                             payment.status = PaymentStatus::Pending;
                             env.storage().persistent().set(&payment_id, &payment);
                             // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-                            env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+                            env.storage().persistent().extend_ttl(
+                                &payment_id,
+                                LEDGER_TTL_THRESHOLD,
+                                LEDGER_TTL_EXTEND,
+                            );
                         }
                     }
                 }
@@ -497,15 +594,25 @@ impl ComplyRailContract {
         }
 
         // Typed payload: the VASP and its new status, so consumers need no lookup (#50).
-        env.events().publish((symbol_short!("vasp_upd"),), (vasp.clone(), entry.status));
+        env.events()
+            .publish((symbol_short!("vasp_upd"),), (vasp.clone(), entry.status));
     }
 
     /// Returns `VaspNotFound` instead of `None` for an unknown VASP (#46).
     pub fn get_vasp(env: Env, vasp: Address) -> Result<VaspEntry, ComplyError> {
-        env.storage().persistent().get(&vasp).ok_or(ComplyError::VaspNotFound)
+        env.storage()
+            .persistent()
+            .get(&vasp)
+            .ok_or(ComplyError::VaspNotFound)
     }
 
-    pub fn set_threshold(env: Env, caller: Address, asset: Address, jurisdiction: String, amount: i128) {
+    pub fn set_threshold(
+        env: Env,
+        caller: Address,
+        asset: Address,
+        jurisdiction: String,
+        amount: i128,
+    ) {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
@@ -513,18 +620,31 @@ impl ComplyRailContract {
         Self::validate_jurisdiction(&env, &jurisdiction, true);
 
         // One storage entry per rule, so setting one rule does not rewrite the rest (#55).
-        env.storage().instance().set(&(symbol_short!("thr"), asset.clone(), jurisdiction.clone()), &amount);
+        env.storage().instance().set(
+            &(symbol_short!("thr"), asset.clone(), jurisdiction.clone()),
+            &amount,
+        );
         // The event carries the rule's jurisdiction and amount, not only the asset (#51).
-        env.events().publish((symbol_short!("thr_set"),), (asset.clone(), jurisdiction, amount));
+        env.events().publish(
+            (symbol_short!("thr_set"),),
+            (asset.clone(), jurisdiction, amount),
+        );
     }
 
     pub fn get_threshold(env: Env, asset: Address, jurisdiction: String) -> Option<i128> {
+        Self::bump_instance_ttl(&env);
         // A rule set for jurisdiction "*" applies wherever no specific rule exists (#52).
-        if let Some(amount) = env.storage().instance().get(&(symbol_short!("thr"), asset.clone(), jurisdiction)) {
+        if let Some(amount) =
+            env.storage()
+                .instance()
+                .get(&(symbol_short!("thr"), asset.clone(), jurisdiction))
+        {
             return Some(amount);
         }
         let wildcard = String::from_str(&env, "*");
-        env.storage().instance().get(&(symbol_short!("thr"), asset, wildcard))
+        env.storage()
+            .instance()
+            .get(&(symbol_short!("thr"), asset, wildcard))
     }
 
     /// Remove a threshold rule, so the asset and jurisdiction no longer have one (#54).
@@ -536,8 +656,10 @@ impl ComplyRailContract {
         let key = (symbol_short!("thr"), asset.clone(), jurisdiction.clone());
         assert!(env.storage().instance().has(&key), "threshold not found");
         env.storage().instance().remove(&key);
+        Self::bump_instance_ttl(&env);
 
-        env.events().publish((symbol_short!("thr_del"),), (asset, caller, jurisdiction));
+        env.events()
+            .publish((symbol_short!("thr_del"),), (asset, caller, jurisdiction));
     }
 
     pub fn submit_payment(
@@ -562,22 +684,43 @@ impl ComplyRailContract {
         // freeze scope" section in README.md and SECURITY.md for the reasoning.
         assert!(!Self::is_registry_frozen(env.clone()), "registry is frozen");
 
-        let from_entry: VaspEntry = env.storage().persistent().get(&from_vasp).expect("from_vasp not registered");
-        let to_entry: VaspEntry = env.storage().persistent().get(&to_vasp).expect("to_vasp not registered");
+        let from_entry: VaspEntry = env
+            .storage()
+            .persistent()
+            .get(&from_vasp)
+            .expect("from_vasp not registered");
+        let to_entry: VaspEntry = env
+            .storage()
+            .persistent()
+            .get(&to_vasp)
+            .expect("to_vasp not registered");
 
-        assert!(from_entry.status == VaspStatus::Active, "from_vasp not active");
+        assert!(
+            from_entry.status == VaspStatus::Active,
+            "from_vasp not active"
+        );
         assert!(to_entry.status == VaspStatus::Active, "to_vasp not active");
 
         if let Some(expires) = from_entry.expires_at {
-            assert!(env.ledger().timestamp() < expires, "from_vasp registration expired");
+            assert!(
+                env.ledger().timestamp() < expires,
+                "from_vasp registration expired"
+            );
         }
         if let Some(expires) = to_entry.expires_at {
-            assert!(env.ledger().timestamp() < expires, "to_vasp registration expired");
+            assert!(
+                env.ledger().timestamp() < expires,
+                "to_vasp registration expired"
+            );
         }
 
         let payment_id = Self::generate_payment_id(&env);
 
-        let status = if let Some(threshold) = Self::get_threshold(env.clone(), asset.clone(), jurisdiction_from_vasp(&to_entry)) {
+        let status = if let Some(threshold) = Self::get_threshold(
+            env.clone(),
+            asset.clone(),
+            jurisdiction_from_vasp(&to_entry),
+        ) {
             if amount < threshold {
                 PaymentStatus::Released
             } else {
@@ -594,11 +737,15 @@ impl ComplyRailContract {
             beneficiary: beneficiary.clone(),
             asset: asset.clone(),
             amount,
-            status: status.clone(),
+            status,
             attestation_hash: None,
             ivms_version: None,
             created_at: env.ledger().timestamp(),
-            resolved_at: if status == PaymentStatus::Released { Some(env.ledger().timestamp()) } else { None },
+            resolved_at: if status == PaymentStatus::Released {
+                Some(env.ledger().timestamp())
+            } else {
+                None
+            },
             resolution_reason: if status == PaymentStatus::Released {
                 Some(String::from_str(&env, "below threshold - auto-released"))
             } else {
@@ -608,21 +755,33 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&payment_id, &payment);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
-        let mut payment_ids: soroban_sdk::Vec<BytesN<32>> = env.storage()
+        let mut payment_ids: soroban_sdk::Vec<BytesN<32>> = env
+            .storage()
             .instance()
             .get(&symbol_short!("pay_ids"))
             .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
         payment_ids.push_back(payment_id.clone());
-        env.storage().instance().set(&symbol_short!("pay_ids"), &payment_ids);
+        env.storage()
+            .instance()
+            .set(&symbol_short!("pay_ids"), &payment_ids);
         Self::index_payment(&env, &from_vasp, true, &payment_id);
         Self::index_payment(&env, &to_vasp, false, &payment_id);
 
-        // Amount, parties and asset are in the event so indexers need no lookup (#38).
+        // Amount, parties, beneficiary and asset are in the event so indexers
+        // need no lookup (#38, #270).
         env.events().publish(
             (symbol_short!("pay_sub"),),
-            (payment_id.clone(), from_vasp.clone(), to_vasp, asset, amount),
+            (
+                payment_id.clone(),
+                from_vasp.clone(),
+                to_vasp,
+                asset,
+                amount,
+            ),
         );
 
         // A below-threshold payment is released in this same call, so indexers
@@ -648,7 +807,10 @@ impl ComplyRailContract {
     }
 
     /// Outcome of a payment and when it was resolved, without the full record (#45).
-    pub fn get_payment_status(env: Env, payment_id: BytesN<32>) -> Option<(PaymentStatus, Option<u64>)> {
+    pub fn get_payment_status(
+        env: Env,
+        payment_id: BytesN<32>,
+    ) -> Option<(PaymentStatus, Option<u64>)> {
         env.storage()
             .persistent()
             .get::<_, PaymentRecord>(&payment_id)
@@ -656,7 +818,10 @@ impl ComplyRailContract {
     }
 
     pub fn get_payment_count(env: Env) -> u64 {
-        env.storage().persistent().get(&symbol_short!("counter")).unwrap_or(0)
+        env.storage()
+            .persistent()
+            .get(&symbol_short!("counter"))
+            .unwrap_or(0)
     }
 
     /// Returns the contract version string (semver).
@@ -694,6 +859,7 @@ impl ComplyRailContract {
         vasp_address: Address,
         as_sender: bool,
     ) -> soroban_sdk::Vec<BytesN<32>> {
+        Self::bump_index_ttl(&env, &vasp_address, as_sender);
         // Read the per-VASP index instead of scanning every payment (#62),
         // now stored in fixed-size pages instead of one ever-growing Vec
         // (#187). Same external behavior as before: every ID for this VASP,
@@ -710,8 +876,17 @@ impl ComplyRailContract {
         }
         let page_count = (count - 1) / PIDX_PAGE_SIZE + 1;
         for page_num in 0..page_count {
-            let page_key = (symbol_short!("pidxpg"), vasp_address.clone(), as_sender, page_num);
-            if let Some(page) = env.storage().persistent().get::<_, soroban_sdk::Vec<BytesN<32>>>(&page_key) {
+            let page_key = (
+                symbol_short!("pidxpg"),
+                vasp_address.clone(),
+                as_sender,
+                page_num,
+            );
+            if let Some(page) = env
+                .storage()
+                .persistent()
+                .get::<_, soroban_sdk::Vec<BytesN<32>>>(&page_key)
+            {
                 for id in page.iter() {
                     all.push_back(id);
                 }
@@ -733,6 +908,7 @@ impl ComplyRailContract {
         start: u32,
         limit: u32,
     ) -> (soroban_sdk::Vec<BytesN<32>>, Option<u32>) {
+        Self::bump_index_ttl(&env, &vasp_address, as_sender);
         let limit = limit.min(MAX_PAGE_LIMIT);
         let count: u32 = env
             .storage()
@@ -751,7 +927,12 @@ impl ComplyRailContract {
         let last_page = (end - 1) / PIDX_PAGE_SIZE;
 
         for page_num in first_page..=last_page {
-            let page_key = (symbol_short!("pidxpg"), vasp_address.clone(), as_sender, page_num);
+            let page_key = (
+                symbol_short!("pidxpg"),
+                vasp_address.clone(),
+                as_sender,
+                page_num,
+            );
             let page: soroban_sdk::Vec<BytesN<32>> = env
                 .storage()
                 .persistent()
@@ -784,31 +965,46 @@ impl ComplyRailContract {
     ) {
         caller_vasp.require_auth();
 
-        let mut payment: PaymentRecord = env.storage()
+        let mut payment: PaymentRecord = env
+            .storage()
             .persistent()
             .get(&payment_id)
             .expect("payment not found");
 
-        assert!(payment.status == PaymentStatus::Pending, "payment not pending");
+        assert!(
+            payment.status == PaymentStatus::Pending,
+            "payment not pending"
+        );
         // Attestations after the payment deadline are refused (#34).
         assert!(
             env.ledger().timestamp() <= payment.created_at + PAYMENT_WINDOW_SECS,
             "payment deadline has passed"
         );
 
-        let to_vasp_entry: VaspEntry = env.storage()
+        let to_vasp_entry: VaspEntry = env
+            .storage()
             .persistent()
             .get(&payment.to_vasp)
             .expect("to_vasp not found");
 
-        let from_vasp_entry: VaspEntry = env.storage()
+        let from_vasp_entry: VaspEntry = env
+            .storage()
             .persistent()
             .get(&payment.from_vasp)
             .expect("from_vasp not found");
 
-        assert!(to_vasp_entry.status == VaspStatus::Active, "to_vasp not active");
-        assert!(from_vasp_entry.status == VaspStatus::Active, "from_vasp not active");
-        assert!(caller_vasp == payment.to_vasp, "only beneficiary vasp can attest");
+        assert!(
+            to_vasp_entry.status == VaspStatus::Active,
+            "to_vasp not active"
+        );
+        assert!(
+            from_vasp_entry.status == VaspStatus::Active,
+            "from_vasp not active"
+        );
+        assert!(
+            caller_vasp == payment.to_vasp,
+            "only beneficiary vasp can attest"
+        );
 
         // Expired registrations cannot attest, matching submit_payment (#42).
         let now = env.ledger().timestamp();
@@ -819,28 +1015,37 @@ impl ComplyRailContract {
             assert!(now < expires, "from_vasp registration expired");
         }
 
-        assert!(&message_hash.to_array() != &[0u8; 32], "message_hash cannot be empty");
+        assert!(
+            message_hash.to_array() != [0u8; 32],
+            "message_hash cannot be empty"
+        );
 
         // IVMS version is a short version tag, such as "1.0" (#36).
         assert!(
-            ivms_version.len() > 0 && ivms_version.len() <= 16,
+            !ivms_version.is_empty() && ivms_version.len() <= 16,
             "ivms_version must be 1 to 16 bytes"
         );
 
         // An existing attestation is never overwritten (#35).
-        assert!(payment.attestation_hash.is_none(), "payment already attested");
+        assert!(
+            payment.attestation_hash.is_none(),
+            "payment already attested"
+        );
 
         // The same IVMS101 message must not cover two different payments (#171).
         let hash_key = (symbol_short!("att_hash"), message_hash.clone());
-        if let Some(existing_payment_id) = env
-            .storage()
-            .persistent()
-            .get::<_, BytesN<32>>(&hash_key)
+        if let Some(existing_payment_id) =
+            env.storage().persistent().get::<_, BytesN<32>>(&hash_key)
         {
-            assert!(existing_payment_id == payment_id, "message_hash already used by another payment");
+            assert!(
+                existing_payment_id == payment_id,
+                "message_hash already used by another payment"
+            );
         }
         env.storage().persistent().set(&hash_key, &payment_id);
-        env.storage().persistent().extend_ttl(&hash_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&hash_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         payment.status = PaymentStatus::Released;
         payment.attestation_hash = Some(message_hash.clone());
@@ -849,7 +1054,9 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&payment_id, &payment);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // The hash and IVMS version are in the event so an indexer needs no extra read (#170).
         env.events().publish(
             (symbol_short!("att_sub"),),
@@ -863,7 +1070,8 @@ impl ComplyRailContract {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
-        let mut payment: PaymentRecord = env.storage()
+        let mut payment: PaymentRecord = env
+            .storage()
             .persistent()
             .get(&payment_id)
             .expect("payment not found");
@@ -875,27 +1083,38 @@ impl ComplyRailContract {
         );
 
         // The beneficiary must still be eligible at release time (#43).
-        let to_entry: VaspEntry = env.storage()
+        let to_entry: VaspEntry = env
+            .storage()
             .persistent()
             .get(&payment.to_vasp)
             .expect("to_vasp not registered");
         assert!(to_entry.status == VaspStatus::Active, "to_vasp not active");
         if let Some(expires) = to_entry.expires_at {
-            assert!(env.ledger().timestamp() < expires, "to_vasp registration expired");
+            assert!(
+                env.ledger().timestamp() < expires,
+                "to_vasp registration expired"
+            );
         }
 
         // The originator must still be eligible too, matching submit_attestation (#168).
-        let from_entry: VaspEntry = env.storage()
+        let from_entry: VaspEntry = env
+            .storage()
             .persistent()
             .get(&payment.from_vasp)
             .expect("from_vasp not registered");
-        assert!(from_entry.status == VaspStatus::Active, "from_vasp not active");
+        assert!(
+            from_entry.status == VaspStatus::Active,
+            "from_vasp not active"
+        );
         if let Some(expires) = from_entry.expires_at {
-            assert!(env.ledger().timestamp() < expires, "from_vasp registration expired");
+            assert!(
+                env.ledger().timestamp() < expires,
+                "from_vasp registration expired"
+            );
         }
 
         // A reason must be present and bounded, same as reject_payment (#172).
-        assert!(reason.len() > 0, "reason must not be empty");
+        assert!(!reason.is_empty(), "reason must not be empty");
         assert!(reason.len() <= MAX_REASON_LEN, "reason too long");
 
         payment.status = PaymentStatus::Released;
@@ -904,7 +1123,9 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&payment_id, &payment);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         env.events().publish(
             (symbol_short!("pay_rel"),),
             (payment_id.clone(), caller.clone(), payment.amount, reason),
@@ -917,20 +1138,30 @@ impl ComplyRailContract {
         caller.require_auth();
         Self::require_admin(&env, &caller);
 
-        let mut payment: PaymentRecord = env.storage()
+        let mut payment: PaymentRecord = env
+            .storage()
             .persistent()
             .get(&payment_id)
             .expect("payment not found");
 
-        assert!(payment.status != PaymentStatus::Rejected, "payment already rejected");
-        assert!(payment.status != PaymentStatus::Released, "cannot reject released payment");
+        assert!(
+            payment.status != PaymentStatus::Rejected,
+            "payment already rejected"
+        );
+        assert!(
+            payment.status != PaymentStatus::Released,
+            "cannot reject released payment"
+        );
         // Reclaimed payments used to be stored as Rejected, which already blocked
         // a second reject here; now that Reclaimed is its own status (#166), that
         // protection must be kept explicit.
-        assert!(payment.status != PaymentStatus::Reclaimed, "payment already reclaimed");
+        assert!(
+            payment.status != PaymentStatus::Reclaimed,
+            "payment already reclaimed"
+        );
 
         // A reason must be present and bounded, same as release_payment (#40, #172).
-        assert!(reason.len() > 0, "reason must not be empty");
+        assert!(!reason.is_empty(), "reason must not be empty");
         assert!(reason.len() <= MAX_REASON_LEN, "reason too long");
 
         payment.status = PaymentStatus::Rejected;
@@ -939,7 +1170,9 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&payment_id, &payment);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         env.events().publish(
             (symbol_short!("pay_rej"),),
             (payment_id.clone(), caller.clone(), payment.amount, reason),
@@ -954,12 +1187,16 @@ impl ComplyRailContract {
     pub fn reclaim_payment(env: Env, from_vasp: Address, payment_id: BytesN<32>) {
         from_vasp.require_auth();
 
-        let mut payment: PaymentRecord = env.storage()
+        let mut payment: PaymentRecord = env
+            .storage()
             .persistent()
             .get(&payment_id)
             .expect("payment not found");
 
-        assert!(payment.from_vasp == from_vasp, "only the sender can reclaim");
+        assert!(
+            payment.from_vasp == from_vasp,
+            "only the sender can reclaim"
+        );
         assert!(
             payment.status == PaymentStatus::Pending || payment.status == PaymentStatus::Held,
             "payment not reclaimable"
@@ -976,7 +1213,9 @@ impl ComplyRailContract {
 
         env.storage().persistent().set(&payment_id, &payment);
         // Persistent entries expire unless extended, so every write keeps the record alive (#64).
-        env.storage().persistent().extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&payment_id, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
         // Amount and sender are in the event, matching release/reject, so an indexer needs no extra read (#167).
         env.events().publish(
             (symbol_short!("pay_rec"),),
@@ -1008,7 +1247,11 @@ impl ComplyRailContract {
         let mut pruned = 0u32;
         let mut pruned_ids: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
         for payment_id in payment_ids.iter() {
-            let Some(payment) = env.storage().persistent().get::<_, PaymentRecord>(&payment_id) else {
+            let Some(payment) = env
+                .storage()
+                .persistent()
+                .get::<_, PaymentRecord>(&payment_id)
+            else {
                 continue;
             };
             if payment.status != PaymentStatus::Released
@@ -1034,7 +1277,8 @@ impl ComplyRailContract {
             // (#66, #165). The id list is bounded by `payment_ids`, which the
             // caller already paid to include in this same call, so echoing the
             // subset that was actually pruned adds no new unbounded cost.
-            env.events().publish((symbol_short!("pay_prn"),), (caller, pruned_ids));
+            env.events()
+                .publish((symbol_short!("pay_prn"),), (caller, pruned_ids));
         }
 
         pruned
@@ -1059,7 +1303,11 @@ impl ComplyRailContract {
         let mut ids: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(env);
         for page_num in 0..old_page_count {
             let page_key = (symbol_short!("pidxpg"), vasp.clone(), as_sender, page_num);
-            if let Some(page) = env.storage().persistent().get::<_, soroban_sdk::Vec<BytesN<32>>>(&page_key) {
+            if let Some(page) = env
+                .storage()
+                .persistent()
+                .get::<_, soroban_sdk::Vec<BytesN<32>>>(&page_key)
+            {
                 for id in page.iter() {
                     ids.push_back(id);
                 }
@@ -1072,7 +1320,12 @@ impl ComplyRailContract {
         ids.remove(idx);
 
         for page_num in 0..old_page_count {
-            env.storage().persistent().remove(&(symbol_short!("pidxpg"), vasp.clone(), as_sender, page_num));
+            env.storage().persistent().remove(&(
+                symbol_short!("pidxpg"),
+                vasp.clone(),
+                as_sender,
+                page_num,
+            ));
         }
 
         let len = ids.len();
@@ -1089,14 +1342,20 @@ impl ComplyRailContract {
             if filled || i as u32 + 1 == len {
                 let page_key = (symbol_short!("pidxpg"), vasp.clone(), as_sender, page_num);
                 env.storage().persistent().set(&page_key, &page);
-                env.storage().persistent().extend_ttl(&page_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+                env.storage().persistent().extend_ttl(
+                    &page_key,
+                    LEDGER_TTL_THRESHOLD,
+                    LEDGER_TTL_EXTEND,
+                );
                 page = soroban_sdk::Vec::new(env);
                 page_num += 1;
             }
         }
 
         env.storage().persistent().set(&count_key, &len);
-        env.storage().persistent().extend_ttl(&count_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&count_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
     }
 
     /// Add a payment to a VASP's sender or receiver index (#62).
@@ -1118,17 +1377,22 @@ impl ComplyRailContract {
             .unwrap_or_else(|| soroban_sdk::Vec::new(env));
         page.push_back(payment_id.clone());
         env.storage().persistent().set(&page_key, &page);
-        env.storage().persistent().extend_ttl(&page_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&page_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
 
         let new_count = count + 1;
         env.storage().persistent().set(&count_key, &new_count);
-        env.storage().persistent().extend_ttl(&count_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        env.storage()
+            .persistent()
+            .extend_ttl(&count_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
     }
 
     /// Drop a payment id from the global `pay_ids` list (#162).
     fn remove_from_pay_ids(env: &Env, payment_id: &BytesN<32>) {
         let key = symbol_short!("pay_ids");
-        let ids: soroban_sdk::Vec<BytesN<32>> = env.storage()
+        let ids: soroban_sdk::Vec<BytesN<32>> = env
+            .storage()
             .instance()
             .get(&key)
             .unwrap_or_else(|| soroban_sdk::Vec::new(env));
@@ -1145,9 +1409,19 @@ impl ComplyRailContract {
     fn generate_payment_id(env: &Env) -> BytesN<32> {
         // The counter has its own persistent entry, so a payment does not rewrite the
         // instance entry that holds the admin list (#69).
-        let counter: u64 = env.storage().persistent().get(&symbol_short!("counter")).unwrap_or(0);
-        env.storage().persistent().set(&symbol_short!("counter"), &(counter + 1));
-        env.storage().persistent().extend_ttl(&symbol_short!("counter"), LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        let counter: u64 = env
+            .storage()
+            .persistent()
+            .get(&symbol_short!("counter"))
+            .unwrap_or(0);
+        env.storage()
+            .persistent()
+            .set(&symbol_short!("counter"), &(counter + 1));
+        env.storage().persistent().extend_ttl(
+            &symbol_short!("counter"),
+            LEDGER_TTL_THRESHOLD,
+            LEDGER_TTL_EXTEND,
+        );
 
         // Hash the counter with ledger state so IDs are not sequential (#37).
         // Callers find payments through the index, not by guessing IDs.
@@ -1169,6 +1443,25 @@ impl ComplyRailContract {
     /// match a VASP's real jurisdiction (#180). `set_threshold` and
     /// `remove_threshold` also accept the "*" wildcard (#52); `register_vasp`
     /// does not, since a VASP's own jurisdiction is never a wildcard.
+    fn bump_instance_ttl(env: &Env) {
+        env.storage().instance().extend_ttl(LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+    }
+
+    fn bump_index_ttl(env: &Env, vasp: &Address, as_sender: bool) {
+        let count_key = (symbol_short!("pidxcnt"), vasp.clone(), as_sender);
+        let Some(count) = env.storage().persistent().get::<_, u32>(&count_key) else {
+            return;
+        };
+        env.storage().persistent().extend_ttl(&count_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+        let page_count = if count == 0 { 0 } else { (count - 1) / PIDX_PAGE_SIZE + 1 };
+        for page_num in 0..page_count {
+            let page_key = (symbol_short!("pidxpg"), vasp.clone(), as_sender, page_num);
+            if env.storage().persistent().has(&page_key) {
+                env.storage().persistent().extend_ttl(&page_key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_EXTEND);
+            }
+        }
+    }
+
     fn validate_jurisdiction(env: &Env, jurisdiction: &String, allow_wildcard: bool) {
         if allow_wildcard && jurisdiction == &String::from_str(env, "*") {
             return;
@@ -1223,8 +1516,10 @@ impl ComplyRailContract {
         // 1..=counter; a proposal that has executed, or whose approval window has
         // passed, does not count as open.
         for existing_id in 1..=counter {
-            let existing: Option<Proposal> =
-                env.storage().instance().get(&(symbol_short!("prop"), existing_id));
+            let existing: Option<Proposal> = env
+                .storage()
+                .instance()
+                .get(&(symbol_short!("prop"), existing_id));
             if let Some(existing) = existing {
                 if existing.kind == kind && !existing.executed && now <= existing.expires_at {
                     panic!("an open proposal of this kind already exists");
@@ -1256,10 +1551,8 @@ impl ComplyRailContract {
             .instance()
             .set(&(symbol_short!("prop"), id), &proposal);
 
-        env.events().publish(
-            (symbol_short!("prop_new"),),
-            (id, proposer),
-        );
+        env.events()
+            .publish((symbol_short!("prop_new"),), (id, proposer));
 
         id
     }
@@ -1315,8 +1608,10 @@ impl ComplyRailContract {
             .get(&symbol_short!("frozen"))
             .unwrap_or(false);
         if previous != frozen {
-            env.storage().instance().set(&symbol_short!("frozen"), &frozen);
-            env.events().publish((symbol_short!("frozen"),), &frozen);
+            env.storage()
+                .instance()
+                .set(&symbol_short!("frozen"), &frozen);
+            env.events().publish((symbol_short!("frozen"),), frozen);
         }
     }
 

@@ -1,5 +1,7 @@
 {
   "network": "testnet",
+  "rpcUrl": "",
+  "networkPassphrase": "",
   "contractId": "",
   "admin": "",
   "localWasmHash": "",
