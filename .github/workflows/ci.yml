@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# Cancel superseded runs without cancelling another workflow or ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 # Least-privilege default: every job gets read-only repo access unless it
 # declares a wider scope in its own `permissions` block (#205).
 permissions:
@@ -322,7 +327,7 @@ jobs:
     env:
       # Dry-run placeholders only: valid strkey shapes so interact.sh's
       # fail-closed validation accepts them; nothing is sent to a network.
-      CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4
       SIGNER: smoke
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -362,11 +367,11 @@ jobs:
       - name: Dry-run every supported interact.sh action
         run: |
           set -euo pipefail
-          # Placeholder strkeys: 56 chars each, base32 bodies only, all distinct.
-          G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-          G_VASP_ONE="GAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-          G_VASP_TWO="GAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-          G_BENEFICIARY="GAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          # Placeholder strkeys: 56 chars each with valid CRC16 checksums, all distinct.
+          G_ADMIN="GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+          G_VASP_ONE="GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC6PV"
+          G_VASP_TWO="GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEGWF"
+          G_BENEFICIARY="GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGO6V"
           # Non-zero 32-byte public key placeholder (64 lowercase hex chars).
           PUBLIC_KEY="1100000000000000000000000000000000000000000000000000000000000022"
 

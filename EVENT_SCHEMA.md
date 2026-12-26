@@ -447,7 +447,7 @@ This table lists every message emitted by an `assert!`, `panic!`, or `expect` in
 | `"only the sender can reclaim"` | `reclaim_payment` | `from_vasp` is not the payment's original sender |
 | `"payment not reclaimable"` | `reclaim_payment` | payment status is neither `Pending` nor `Held` (#160) |
 | `"payment deadline has not passed"` | `reclaim_payment` | current ledger timestamp ≤ `created_at + PAYMENT_WINDOW_SECS` |
-| `"payment_ids exceeds MAX_PRUNE_BATCH"` | `prune_resolved_payments` | the given ID list is longer than `MAX_PRUNE_BATCH` (100) (#246) |
+| `"payment_ids exceeds MAX_PRUNE_BATCH"` | `prune_resolved_payments` | `payment_ids` contains more than `MAX_PRUNE_BATCH` entries |
 
 ---
 

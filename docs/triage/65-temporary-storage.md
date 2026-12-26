@@ -17,7 +17,7 @@ The storage layout in `src/lib.rs` is as follows:
 - `prop_ctr` — the proposal ID counter.
 - `prop_gc` — the proposal GC cursor.
 
-**Persistent storage** (`env.storage().persistent()`) with `extend_ttl` on every write:
+**Persistent storage** (`env.storage().persistent()`) with `extend_ttl` on writes and payment-dependent reads:
 - `<vasp_address>` — `VaspEntry` records for each registered VASP.
 - `<payment_id>` — `PaymentRecord` for each submitted payment.
 - `counter` — the payment ID counter (a `u64`), kept persistent so payment
@@ -31,8 +31,11 @@ The storage layout in `src/lib.rs` is as follows:
 **No temporary storage** is in use. Temporary entries are not used because they
 expire, and an expired index cannot be rebuilt without a separate durable list
 of IDs. The payment counter, VASP records, and all index pages must remain
-durable, so they live in persistent storage with `extend_ttl` calls to keep
-their TTL from lapsing.
+durable, so they live in persistent storage. Writes, `get_vasp`, payment
+submission, and index reads refresh TTL where appropriate; permissionless
+`bump_vasp_ttl` and `bump_payment_index_ttl` calls provide an explicit
+keep-alive path for idle registrations. This storage TTL is independent of
+the VASP's business `expires_at` (whose configured maximum is 3,650 days).
 
 ## Why no code change was made
 
@@ -60,5 +63,5 @@ needed and would add operational risk without benefit.
 1. If a future large-scale deployment finds persistent storage costs too high,
    identify which derived index entries (not raw records) could be rebuilt on
    demand and decide whether a rebuild path is worth implementing.
-2. Keep the `extend_ttl` calls present on every persistent write to prevent
-   accidental expiry of active records.
+2. Keep the `extend_ttl` calls present on every persistent write and preserve
+   TTL refreshes on payment-dependent reads and public keep-alive entry points.
