@@ -269,12 +269,12 @@ Emitted when a payment is submitted.
 | Field | Type | Description |
 |-------|------|-------------|
 | topic | `(Symbol("pay_sub"),)` | |
-| data | `(BytesN<32>, Address, Address, Address, i128)` | Tuple of (payment ID, `from_vasp`, `to_vasp`, `asset`, `amount`) |
+| data | `(BytesN<32>, Address, Address, Address, Address, i128)` | Tuple of (payment ID, `from_vasp`, `to_vasp`, `beneficiary`, `asset`, `amount`) |
 
 **Example:**
 ```
 topic: ["pay_sub"]
-data:  (0100000000000000000000000000000000000000000000000000000000000000, GAFROM..., GBTO..., GDASSET..., 50000000000)
+data:  (0100000000000000000000000000000000000000000000000000000000000000, GAFROM..., GBTO..., GBENEF..., GDASSET..., 50000000000)
 ```
 
 **Trigger:** `submit_payment(from_vasp, to_vasp, beneficiary, asset, amount)`. Both VASPs must be registered and `Active`, neither may be expired, and neither party may be an admin; the registry must not be frozen. The resulting status is fail-closed: `Released` only when a threshold is configured for the payment's asset and the beneficiary VASP's jurisdiction **and** the amount is strictly below it; with no threshold configured the payment is `Pending` and awaits attestation or admin resolution. If the payment is auto-released by this call, a `pay_rel` event (see below) is also emitted in the same transaction (#169).

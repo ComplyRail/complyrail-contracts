@@ -758,7 +758,8 @@ impl ComplyRailContract {
         Self::index_payment(&env, &from_vasp, true, &payment_id);
         Self::index_payment(&env, &to_vasp, false, &payment_id);
 
-        // Amount, parties and asset are in the event so indexers need no lookup (#38).
+        // Amount, parties, beneficiary and asset are in the event so indexers
+        // need no lookup (#38, #270).
         env.events().publish(
             (symbol_short!("pay_sub"),),
             (

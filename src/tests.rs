@@ -3065,7 +3065,7 @@ fn test_thr_del_event_payload_is_asset_caller_and_jurisdiction() {
 }
 
 #[test]
-fn test_pay_sub_event_payload_is_id_parties_asset_and_amount() {
+fn test_pay_sub_event_payload_is_id_parties_beneficiary_asset_and_amount() {
     let (env, client, admin) = setup();
     let from_vasp = Address::generate(&env);
     let to_vasp = Address::generate(&env);
@@ -3081,8 +3081,9 @@ fn test_pay_sub_event_payload_is_id_parties_asset_and_amount() {
     // Read events before any further client call (see the helper's comment).
     let (topic, data) = last_event_topic_and_data(&env);
     assert_eq!(topic, soroban_sdk::Symbol::new(&env, "pay_sub"));
-    let (evt_id, evt_from, evt_to, evt_asset, evt_amount): (
+    let (evt_id, evt_from, evt_to, evt_beneficiary, evt_asset, evt_amount): (
         BytesN<32>,
+        Address,
         Address,
         Address,
         Address,
@@ -3091,6 +3092,7 @@ fn test_pay_sub_event_payload_is_id_parties_asset_and_amount() {
     assert_eq!(evt_id, payment_id);
     assert_eq!(evt_from, from_vasp);
     assert_eq!(evt_to, to_vasp);
+    assert_eq!(evt_beneficiary, beneficiary);
     assert_eq!(evt_asset, asset);
     assert_eq!(evt_amount, amount);
 }
@@ -3270,7 +3272,7 @@ fn test_set_registry_frozen_repeated_emits_no_second_event() {
     // Repeated freeze with the same value: must not emit another event.
     // env.events().all() only reports the most recent invocation.
     client.set_registry_frozen(&admin, &true);
-    let events_after_second = env.events().all().len();
+    let events_after_second = env.events().all();
     assert_eq!(
         events_after_second, 0,
         "a repeated freeze with the same flag value must not emit a second frozen event"
@@ -3293,7 +3295,7 @@ fn test_set_registry_frozen_repeated_unfreeze_emits_no_second_event() {
     // Repeated unfreeze: must not emit another event.
     // env.events().all() only reports the most recent invocation.
     client.set_registry_frozen(&admin, &false);
-    let events_after_repeated = env.events().all().len();
+    let events_after_repeated = env.events().all();
     assert_eq!(
         events_after_repeated, 0,
         "a repeated unfreeze with the same flag value must not emit a second frozen event"
