@@ -64,8 +64,10 @@ prints the resolved SDK version and fails the job when the SDK entry in the lock
 file changes without a matching commit message.
 
 To intentionally bump the SDK, include the marker `[sdk-bump]` in the commit
-message (or PR title) that updates the lock file. Any SDK lock entry change
-without that marker fails the build.
+message that updates the lock file. Any SDK lock entry change without that
+marker fails the build. The check runs on pull requests (base against head) and
+on every push to `main` (the commit before the push against the pushed commit),
+so a direct push that bypasses branch protection is checked as well.
 
 ## Toolchain
 
