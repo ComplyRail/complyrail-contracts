@@ -8,7 +8,7 @@ repository = "https://github.com/ComplyRail/complyrail-contracts"
 publish = false
 
 [dependencies]
-soroban-sdk = "=22.0.8"
+soroban-sdk = "=30.1.0"
 
 [dev-dependencies]
 soroban-sdk = { version = "*", features = ["testutils"] }
